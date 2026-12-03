@@ -176,6 +176,14 @@
           "expected": "Expected"
         }
       },
+      "visibility": {
+        "name": "Visibility",
+        "state": {
+          "public": "Public",
+          "private": "Private",
+          "internal": "Internal"
+        }
+      },
       "watchers": {
         "name": "Watchers"
       },

@@ -25,7 +25,11 @@ from .analytics.traffic import (
     visitor_trend,
 )
 from .repository_coordinator import GROUP_DOWNLOADS, GROUP_OVERVIEW, GROUP_TRAFFIC
-from .repository_fetch import RepositoryActivity, RepositorySnapshot
+from .repository_fetch import (
+    VISIBILITIES,
+    RepositoryActivity,
+    RepositorySnapshot,
+)
 
 CI_STATES = ["success", "failure", "pending", "error", "expected"]
 
@@ -326,6 +330,13 @@ REPOSITORY_SENSORS: tuple[RepositorySensorDescription, ...] = (
         device_class=SensorDeviceClass.ENUM,
         options=CI_STATES,
         value_fn=_ci_state,
+    ),
+    RepositorySensorDescription(
+        key="visibility",
+        translation_key="visibility",
+        device_class=SensorDeviceClass.ENUM,
+        options=VISIBILITIES,
+        value_fn=lambda view: view.snapshot.visibility,
     ),
     RepositorySensorDescription(
         key="watchers",
