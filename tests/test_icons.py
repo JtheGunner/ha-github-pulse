@@ -11,6 +11,7 @@ import pytest
 PACKAGE = Path(__file__).parents[1] / "custom_components/github_pulse"
 STATE_ICON_KEYS = {
     ("sensor", "ci_state"),
+    ("sensor", "visibility"),
     ("sensor", "actions_last_result"),
     ("binary_sensor", "actions_running"),
 }

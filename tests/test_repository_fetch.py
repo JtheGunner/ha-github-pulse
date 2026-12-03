@@ -53,6 +53,7 @@ RAW = {
     "stargazerCount": 42,
     "forkCount": 7,
     "isArchived": False,
+    "visibility": "PRIVATE",
     "pushedAt": "2026-10-24T10:00:00Z",
     "watchers": {"totalCount": 5},
     "issues": {"totalCount": 3},
@@ -413,3 +414,31 @@ async def test_without_repositories_no_coordinator_is_created(
 
 def test_the_listing_query_is_valid_graphql() -> None:
     assert parse_query(_LIST_QUERY).declared_variables == frozenset()
+
+
+def test_query_asks_for_the_visibility() -> None:
+    query, _ = build_query(["a/b"], TODAY, ZONE)
+
+    assert "visibility" in query
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("PUBLIC", "public"),
+        ("PRIVATE", "private"),
+        ("INTERNAL", "internal"),
+        ("SOMETHING_NEW", None),
+        (None, None),
+    ],
+)
+async def test_snapshot_reads_the_visibility(
+    raw: str | None, expected: str | None
+) -> None:
+    client = _client(r0={**RAW, "visibility": raw})
+
+    snapshots = await fetch_snapshots(client, ["a/b"], today=TODAY, zone=ZONE)
+
+    snapshot = snapshots["a/b"]
+    assert snapshot is not None
+    assert snapshot.visibility == expected

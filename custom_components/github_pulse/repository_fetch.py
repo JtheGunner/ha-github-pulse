@@ -24,12 +24,13 @@ from .api import (
 )
 from .const import LOGGER
 
+VISIBILITIES = ["public", "private", "internal"]
 BATCH_SIZE = 10
 COMMIT_PAGE = 100
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
 
 _FIELDS = """
-  nameWithOwner stargazerCount forkCount isArchived pushedAt
+  nameWithOwner stargazerCount forkCount isArchived visibility pushedAt
   watchers { totalCount }
   issues(states: OPEN) { totalCount }
   pullRequests(states: OPEN) { totalCount }
@@ -96,6 +97,7 @@ class RepositorySnapshot:
     activity: RepositoryActivity | None = None
     pull_requests_this_month: int | None = None
     issues_this_month: int | None = None
+    visibility: str | None = None
 
 
 def _history(alias: str, rng: DateRange, zone: ZoneInfo, *, nodes: bool) -> str:
@@ -204,6 +206,11 @@ def _issue_count(raw: dict[str, Any] | None) -> int | None:
     return None if raw is None else raw["issueCount"]
 
 
+def _visibility(raw: str | None) -> str | None:
+    value = (raw or "").lower()
+    return value if value in VISIBILITIES else None
+
+
 def parse_snapshot(
     raw: dict[str, Any],
     today: date,
@@ -232,6 +239,7 @@ def parse_snapshot(
         last_commit_at=_time(commit.get("committedDate")),
         ci_state=rollup.get("state"),
         latest_release=_release(raw.get("latestRelease")),
+        visibility=_visibility(raw.get("visibility")),
         activity=_activity(commit, today, zone),
         pull_requests_this_month=_issue_count(pull_requests),
         issues_this_month=_issue_count(issues),

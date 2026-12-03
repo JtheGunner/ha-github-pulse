@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from custom_components.github_pulse.const import (
@@ -397,3 +398,22 @@ async def test_traffic_sensors_are_unavailable_without_push_access(
     for key in TRAFFIC_KEYS:
         assert _state(hass, "Octocat/Hello-World", key).state == "unavailable", key
     assert _state(hass, "Octocat/Hello-World", "stars").state == "42"
+
+
+async def test_visibility_is_shown_by_default_and_follows_github(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    entry = await _setup(hass, patch_session)
+    repo = "Octocat/Hello-World"
+
+    state = _state(hass, repo, "visibility")
+    assert state.state == "private"
+    assert state.attributes["options"] == ["public", "private", "internal"]
+
+    coordinator = entry.runtime_data.repositories
+    assert coordinator is not None
+    with patch.dict(RAW, {"visibility": "PUBLIC"}):
+        await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert _state(hass, repo, "visibility").state == "public"

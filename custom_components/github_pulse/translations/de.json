@@ -176,6 +176,14 @@
           "expected": "Erwartet"
         }
       },
+      "visibility": {
+        "name": "Sichtbarkeit",
+        "state": {
+          "public": "Öffentlich",
+          "private": "Privat",
+          "internal": "Intern"
+        }
+      },
       "watchers": {
         "name": "Beobachter"
       },

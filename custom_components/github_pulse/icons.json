@@ -45,6 +45,14 @@
           "expected": "mdi:clock-outline"
         }
       },
+      "visibility": {
+        "default": "mdi:eye-lock-outline",
+        "state": {
+          "public": "mdi:earth",
+          "private": "mdi:lock",
+          "internal": "mdi:office-building"
+        }
+      },
       "unique_visitors_14d": {"default": "mdi:account-group-outline"},
       "views_14d": {"default": "mdi:eye-outline"},
       "unique_cloners_14d": {"default": "mdi:account-arrow-down-outline"},
