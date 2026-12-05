@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Link preview of the repository (GitHub: Settings, General, Social preview). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <defs>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#13262a"/>
+      <stop offset="1" stop-color="#0d1a1d"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="640" fill="url(#page)"/>
+  <image href="logo.svg" x="189" y="176" width="288" height="288"/>
+  <g font-family="Helvetica Neue, Helvetica, Arial, sans-serif">
+    <text x="545" y="308" font-size="88" font-weight="bold" fill="#e9f3f0">GitHub Pulse</text>
+    <g font-size="38" fill="#9db8b4">
+      <text x="547" y="372">Get all your GitHub activity,</text>
+      <text x="547" y="422">inside Home Assistant.</text>
+    </g>
+  </g>
+</svg>
