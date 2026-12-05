@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- GitHub Pulse logo: a git branch set into a contribution graph. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#13262a"/>
+      <stop offset="1" stop-color="#0d1a1d"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="58" fill="url(#background)"/>
+
+  <!-- Contribution graph: one group per activity level. The cells under the branch are left out. -->
+  <g fill="#172b2f">
+    <rect x="19" y="19" width="26" height="26" rx="7"/>
+    <rect x="19" y="179" width="26" height="26" rx="7"/>
+    <rect x="19" y="211" width="26" height="26" rx="7"/>
+    <rect x="51" y="211" width="26" height="26" rx="7"/>
+    <rect x="115" y="211" width="26" height="26" rx="7"/>
+    <rect x="147" y="19" width="26" height="26" rx="7"/>
+    <rect x="147" y="147" width="26" height="26" rx="7"/>
+    <rect x="147" y="179" width="26" height="26" rx="7"/>
+    <rect x="179" y="211" width="26" height="26" rx="7"/>
+  </g>
+  <g fill="#1f3d42">
+    <rect x="19" y="51" width="26" height="26" rx="7"/>
+    <rect x="19" y="83" width="26" height="26" rx="7"/>
+    <rect x="19" y="147" width="26" height="26" rx="7"/>
+    <rect x="51" y="19" width="26" height="26" rx="7"/>
+    <rect x="51" y="179" width="26" height="26" rx="7"/>
+    <rect x="83" y="211" width="26" height="26" rx="7"/>
+    <rect x="115" y="19" width="26" height="26" rx="7"/>
+    <rect x="115" y="179" width="26" height="26" rx="7"/>
+    <rect x="147" y="51" width="26" height="26" rx="7"/>
+    <rect x="147" y="211" width="26" height="26" rx="7"/>
+    <rect x="179" y="19" width="26" height="26" rx="7"/>
+    <rect x="211" y="179" width="26" height="26" rx="7"/>
+    <rect x="211" y="211" width="26" height="26" rx="7"/>
+  </g>
+  <g fill="#2b5358">
+    <rect x="19" y="115" width="26" height="26" rx="7"/>
+    <rect x="51" y="51" width="26" height="26" rx="7"/>
+    <rect x="51" y="115" width="26" height="26" rx="7"/>
+    <rect x="83" y="19" width="26" height="26" rx="7"/>
+    <rect x="115" y="51" width="26" height="26" rx="7"/>
+    <rect x="115" y="83" width="26" height="26" rx="7"/>
+    <rect x="179" y="83" width="26" height="26" rx="7"/>
+    <rect x="179" y="179" width="26" height="26" rx="7"/>
+    <rect x="211" y="19" width="26" height="26" rx="7"/>
+    <rect x="211" y="147" width="26" height="26" rx="7"/>
+  </g>
+  <g fill="#3d6f6d">
+    <rect x="51" y="83" width="26" height="26" rx="7"/>
+    <rect x="51" y="147" width="26" height="26" rx="7"/>
+    <rect x="179" y="51" width="26" height="26" rx="7"/>
+    <rect x="179" y="115" width="26" height="26" rx="7"/>
+    <rect x="211" y="51" width="26" height="26" rx="7"/>
+    <rect x="211" y="115" width="26" height="26" rx="7"/>
+  </g>
+  <g fill="#559089">
+    <rect x="179" y="147" width="26" height="26" rx="7"/>
+    <rect x="211" y="83" width="26" height="26" rx="7"/>
+  </g>
+
+  <!-- Branch and trunk -->
+  <g fill="none" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M160 96 C160 144 96 126 96 170" stroke="#8fd3c1"/>
+    <path d="M96 64 V192" stroke="#e9f3f0"/>
+  </g>
+
+  <!-- Commits -->
+  <g fill="#0d1a1d" stroke-width="11">
+    <circle cx="96" cy="64" r="17" stroke="#e9f3f0"/>
+    <circle cx="96" cy="192" r="17" stroke="#e9f3f0"/>
+    <circle cx="160" cy="96" r="17" stroke="#8fd3c1"/>
+  </g>
+</svg>

@@ -46,6 +46,17 @@ custom_components/github_pulse/
 
 Keep `api/` and `analytics/` free of Home Assistant imports so they stay easy to test. Data is fetched in **groups**; a group is only requested while an enabled entity needs it, so a new optional sensor should declare its group and be disabled by default.
 
+## 🎨 Logo
+
+The source of the logo is `assets/logo.svg`. Do not edit the PNG files by hand. After changing the source, render them with `rsvg-convert` (part of `librsvg`):
+
+```bash
+rsvg-convert -w 256 -h 256 assets/logo.svg -o custom_components/github_pulse/brand/icon.png
+rsvg-convert -w 512 -h 512 assets/logo.svg -o custom_components/github_pulse/brand/icon@2x.png
+```
+
+`tests/test_brand.py` checks their size and a few colours of the design.
+
 ## ✅ Conventions
 
 - Every behaviour change comes with a test. Tests use a scripted fake HTTP session (`tests/fake_http.py`), never the real GitHub API.
