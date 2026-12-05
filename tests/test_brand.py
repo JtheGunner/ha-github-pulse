@@ -1,4 +1,4 @@
-"""The brand images Home Assistant and the README show."""
+"""The brand images Home Assistant, the README and link previews show."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-BRAND = Path(__file__).parents[1] / "custom_components/github_pulse/brand"
+ROOT = Path(__file__).parents[1]
+BRAND = ROOT / "custom_components/github_pulse/brand"
+SOCIAL_PREVIEW = ROOT / "assets/social-preview.png"
 IMAGES = [("icon.png", 256), ("icon@2x.png", 512)]
 # Points on the 256-unit canvas of assets/logo.svg and the colour found there.
 DESIGN_POINTS = {
@@ -42,3 +44,21 @@ def test_brand_image_shows_the_logo_design(name: str, size: int, part: str) -> N
     scale = size // 256
     pixel = _load(name).getpixel((x * scale, y * scale))
     assert pixel == pytest.approx((*colour, 255), abs=3)
+
+
+def test_social_preview_has_the_size_github_recommends() -> None:
+    with Image.open(SOCIAL_PREVIEW) as image:
+        assert image.size == (1280, 640)
+    # GitHub rejects larger uploads.
+    assert SOCIAL_PREVIEW.stat().st_size < 1_000_000
+
+
+def test_social_preview_shows_the_logo_beside_the_title() -> None:
+    with Image.open(SOCIAL_PREVIEW) as image:
+        preview = image.convert("RGB")
+    trunk, branch_node = preview.getpixel((297, 320)), preview.getpixel((369, 265))
+    assert trunk == pytest.approx((0xE9, 0xF3, 0xF0), abs=3)
+    assert branch_node == pytest.approx((0x8F, 0xD3, 0xC1), abs=3)
+    # The title right of the logo is set in the light colour.
+    title_colours = preview.crop((540, 240, 1100, 340)).getcolors(maxcolors=100_000)
+    assert (0xE9, 0xF3, 0xF0) in [colour for _, colour in title_colours]

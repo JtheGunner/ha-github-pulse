@@ -57,6 +57,14 @@ rsvg-convert -w 512 -h 512 assets/logo.svg -o custom_components/github_pulse/bra
 
 `tests/test_brand.py` checks their size and a few colours of the design.
 
+The link preview of the repository comes from `assets/social-preview.svg`, which embeds the logo. Render it on macOS, so the text is set in Helvetica Neue:
+
+```bash
+rsvg-convert assets/social-preview.svg -o assets/social-preview.png
+```
+
+GitHub has no API for it: upload the PNG under **Settings → General → Social preview**.
+
 ## ✅ Conventions
 
 - Every behaviour change comes with a test. Tests use a scripted fake HTTP session (`tests/fake_http.py`), never the real GitHub API.
