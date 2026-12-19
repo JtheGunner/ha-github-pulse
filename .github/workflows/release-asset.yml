@@ -1,0 +1,30 @@
+name: Release asset
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to attach the zip to (for example v1.7.0)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  attach-zip:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build zip
+        run: |
+          cd custom_components/github_pulse
+          zip -r ../../github_pulse.zip . -x '*/__pycache__/*' -x '__pycache__/*'
+      - name: Upload asset
+        run: gh release upload "$TAG" github_pulse.zip --clobber

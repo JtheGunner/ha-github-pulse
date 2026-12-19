@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Every release now carries a `github_pulse.zip` asset, so HACS installs from the release and shows a download count.
+
 ### Changed
 
 - New logo: a git branch set into a contribution graph.
