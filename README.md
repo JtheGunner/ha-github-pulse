@@ -39,7 +39,7 @@ You choose which parts to enable. That also decides which access token permissio
 
 ## 📥 Installation
 
-1. In HACS, search for **GitHub Pulse** and download it.
+1. In HACS (called **Marketplace** in newer versions), search for **GitHub Pulse** and download it.
 2. Restart Home Assistant.
 3. Go to **Settings → Devices & services → Add integration → GitHub Pulse**.
 4. Paste a personal access token and choose the modules you want.
@@ -54,7 +54,7 @@ Requires Home Assistant 2026.9 or newer.
 
 If GitHub Pulse does not show up in the HACS search:
 
-1. Open **HACS → ⋮ → Custom repositories**.
+1. Open **HACS** (or **Marketplace**) **→ ⋮ → Custom repositories**.
 2. Add `https://github.com/JtheGunner/ha-github-pulse` with the category **Integration**.
 3. Install **GitHub Pulse** and restart Home Assistant.
 
