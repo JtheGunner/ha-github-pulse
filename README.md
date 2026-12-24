@@ -16,7 +16,7 @@
 [![Python](https://img.shields.io/badge/python-3.14-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Home Assistant](https://img.shields.io/badge/home%20assistant-2026.9%2B-0ea5e9?style=flat-square&logo=homeassistant&logoColor=white)](https://www.home-assistant.io/)
 [![HACS](https://img.shields.io/badge/HACS-default-8b5cf6?style=flat-square)](https://hacs.xyz/)
-[![Status](https://img.shields.io/badge/status-stable-22c55e?style=flat-square)](CHANGELOG.md)
+[![Downloads](https://img.shields.io/github/downloads/JtheGunner/ha-github-pulse/total?style=flat-square&color=22c55e)](https://github.com/JtheGunner/ha-github-pulse/releases)
 
 </div>
 
