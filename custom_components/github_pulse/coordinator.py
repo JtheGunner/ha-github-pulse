@@ -28,6 +28,7 @@ from .const import DOMAIN, LOGGER
 from .models import GitHubPulseConfigEntry
 
 SLOWDOWN_FACTOR = 4
+GROUP_TIMEOUT = 180  # seconds
 
 ISSUE_RATE_LIMITED = "rate_limited"
 ISSUE_FORBIDDEN = "forbidden"
@@ -54,6 +55,9 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     * Only groups in ``active_groups`` are fetched.
     * A group that fails keeps its last good value; the error is kept in
       :attr:`errors`. The update only fails when every active group failed.
+    * A group that takes longer than ``group_timeout`` seconds counts as a
+      failed group (a transport error), so one hanging request cannot hold
+      the whole refresh.
     * An authentication error starts reauthentication.
     * A rate-limit or permission error raises a repair issue at once, an outage
       (network error or GitHub 5xx) after ``OUTAGE_STREAK`` failed refreshes in
@@ -75,6 +79,7 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         active_groups: Collection[str],
         rate_resource: str = "graphql",
         kind: str | None = None,
+        group_timeout: float = GROUP_TIMEOUT,
     ) -> None:
         """Create the coordinator for the given groups.
 
@@ -97,6 +102,7 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._base_interval = update_interval
         self._rate_resource = rate_resource
         self._outage_streaks: dict[str, int] = {}
+        self._group_timeout = group_timeout
 
     @property
     def active_groups(self) -> frozenset[str]:
@@ -135,13 +141,23 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         before = stats.per_group.get(key, 0)
         started = time.monotonic()
         try:
-            value = await self._groups[group]()
+            value = await self._fetch_within_timeout(group)
         except GitHubError as err:
             LOGGER.debug("Group %s failed: %s", group, err)
             self._record_timing(group, started, before, success=False)
             return group, None, err
         self._record_timing(group, started, before, success=True)
         return group, value, None
+
+    async def _fetch_within_timeout(self, group: str) -> Any:
+        """Run a group fetcher; raise a transport error once it takes too long."""
+        try:
+            async with asyncio.timeout(self._group_timeout):
+                return await self._groups[group]()
+        except TimeoutError as err:
+            raise GitHubTransportError(
+                f"Group {group} timed out after {self._group_timeout:g} s"
+            ) from err
 
     def stats_key(self, group: str) -> str:
         """Return the key the requests of a group are counted under."""

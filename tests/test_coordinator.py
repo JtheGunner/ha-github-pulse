@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Coroutine
 from datetime import timedelta
 from typing import Any
@@ -22,6 +23,7 @@ from custom_components.github_pulse.const import (
     DOMAIN,
 )
 from custom_components.github_pulse.coordinator import (
+    GROUP_TIMEOUT,
     SLOWDOWN_FACTOR,
     GitHubPulseCoordinator,
 )
@@ -469,3 +471,98 @@ async def test_entry_setup_duration_is_logged_at_debug(
 
     assert f"Setup of entry {entry.entry_id} took" in caplog.text
     assert "requests (peak" in caplog.text
+
+
+def _hanging(release: asyncio.Event) -> Any:
+    async def fetch() -> Any:
+        await release.wait()
+        return "late"
+
+    return fetch
+
+
+def _timed_coordinator(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    groups: dict[str, Any],
+) -> GitHubPulseCoordinator:
+    return GitHubPulseCoordinator(
+        hass,
+        entry,
+        name="test",
+        client=entry.runtime_data.client,
+        update_interval=INTERVAL,
+        groups=groups,
+        active_groups=set(groups),
+        group_timeout=0.05,
+    )
+
+
+def test_a_group_may_take_up_to_three_minutes() -> None:
+    assert GROUP_TIMEOUT == 180
+
+
+async def test_a_group_that_takes_too_long_keeps_its_last_value(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    entry = await _entry(hass, patch_session)
+    release = asyncio.Event()
+    slow = False
+
+    async def sometimes_slow() -> int:
+        if slow:
+            await release.wait()
+        return 2
+
+    coordinator = _timed_coordinator(hass, entry, {"a": _value(1), "b": sometimes_slow})
+    coordinator.data = await coordinator._async_update_data()
+
+    slow = True
+    data = await coordinator._async_update_data()
+
+    assert data == {"a": 1, "b": 2}
+    assert "timed out" in coordinator.errors["b"]
+    assert "a" not in coordinator.errors
+    assert coordinator.timings["b"].success is False
+    release.set()
+
+
+async def test_a_group_timeout_counts_as_an_outage(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    entry = await _entry(hass, patch_session)
+    release = asyncio.Event()
+    coordinator = _timed_coordinator(
+        hass, entry, {"a": _value(1), "b": _hanging(release)}
+    )
+    issue_id = f"{entry.entry_id}_test_b_unavailable"
+
+    await coordinator._async_update_data()
+    await coordinator._async_update_data()
+
+    assert issue_id in _issue_ids(hass)
+    release.set()
+
+
+async def test_every_group_timing_out_fails_the_update(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    entry = await _entry(hass, patch_session)
+    release = asyncio.Event()
+    coordinator = _timed_coordinator(hass, entry, {"a": _hanging(release)})
+
+    with pytest.raises(UpdateFailed, match="timed out"):
+        await coordinator._async_update_data()
+    release.set()
+
+
+async def test_a_group_within_its_timeout_is_unaffected(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    entry = await _entry(hass, patch_session)
+    coordinator = _timed_coordinator(hass, entry, {"a": _value(1)})
+
+    data = await coordinator._async_update_data()
+
+    assert data == {"a": 1}
+    assert coordinator.errors == {}
