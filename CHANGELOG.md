@@ -2,6 +2,27 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.9.0] - 2026-12-24
+
+### Added
+
+- Diagnostics show, for every data group, how long its last refresh took and how many GitHub requests it sent; the setup duration and request totals are logged at debug level.
+
+### Changed
+
+- Setup is much faster. It loads the profile, repositories, Actions and custom queries side by side and waits only for cheap data. Traffic, downloads, Actions runs and the first fill of the monthly history load in the background right after start, so their sensors are briefly unavailable.
+- Repository traffic is fetched at most once an hour and total release downloads once every six hours, whatever the refresh interval.
+- At most eight GitHub requests run at once, and a Retry-After from GitHub pauses all of them, which keeps large setups clear of secondary rate limits.
+- An invalid token that only the Actions module notices now starts reauthentication right after setup instead of failing it.
+- With the long-term statistics import on, the monthly series is written only when it changed.
+
+### Fixed
+
+- A repository the token can no longer read no longer breaks the downloads of every other repository, and a network error for one repository no longer clears the Actions runs of the others.
+- Repositories are fetched in batches of five; a batch GitHub cannot answer in time is split in half, and only a repository that fails on its own keeps its previous values.
+- Every data group gives up after three minutes and keeps its last values instead of hanging.
+- The response cache no longer grows for as long as Home Assistant runs.
+
 ## [1.8.0] - 2026-12-19
 
 ### Added
