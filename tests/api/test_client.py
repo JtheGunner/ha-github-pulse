@@ -28,13 +28,18 @@ RATE_HEADERS = {
 
 
 class Sleeper:
-    """Record requested sleeps instead of waiting."""
+    """Record requested sleeps instead of waiting; time moves on by each one."""
 
     def __init__(self) -> None:
         self.delays: list[float] = []
+        self.now = 1000.0
 
     async def __call__(self, delay: float) -> None:
         self.delays.append(delay)
+        self.now += delay
+
+    def clock(self) -> float:
+        return self.now
 
 
 def _client(
@@ -42,7 +47,14 @@ def _client(
 ) -> tuple[GitHubClient, FakeSession]:
     session = FakeSession(*responses)
     sleeper = kwargs.pop("sleep", Sleeper())
-    return GitHubClient(session, "secret-token", sleep=sleeper, **kwargs), session  # type: ignore[arg-type]
+    client = GitHubClient(
+        session,  # type: ignore[arg-type]
+        "secret-token",
+        sleep=sleeper,
+        clock=sleeper.clock,
+        **kwargs,
+    )
+    return client, session
 
 
 async def test_rest_get_returns_data_and_updates_budget() -> None:

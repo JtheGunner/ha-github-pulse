@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -32,6 +33,7 @@ from .rate_budget import RateBudget
 from .request_stats import RequestStats
 
 MAX_RETRIES = 3
+MAX_CONCURRENT_REQUESTS = 8
 MAX_RETRY_AFTER = 60.0
 MAX_BACKOFF = 8.0
 RETRY_STATUSES = frozenset(
@@ -42,6 +44,7 @@ _LINK_LAST_PAGE = re.compile(r'[?&]page=(\d+)[^>]*>;\s*rel="last"')
 _LINK_NEXT = re.compile(r'<([^>]+)>;\s*rel="next"')
 
 type Sleep = Callable[[float], Awaitable[None]]
+type Clock = Callable[[], float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,9 +93,15 @@ class GitHubClient:
         *,
         budget: RateBudget | None = None,
         sleep: Sleep = asyncio.sleep,
+        clock: Clock = time.monotonic,
         max_retries: int = MAX_RETRIES,
+        max_concurrent: int = MAX_CONCURRENT_REQUESTS,
     ) -> None:
-        """Create a client around a shared session and an access token."""
+        """Create a client around a shared session and an access token.
+
+        At most ``max_concurrent`` requests are open at once, well below the
+        100 concurrent requests GitHub allows before secondary rate limits.
+        """
         self._session = session
         self._headers = {
             "Accept": "application/vnd.github+json",
@@ -103,7 +112,10 @@ class GitHubClient:
         self.budget = budget or RateBudget()
         self.stats = RequestStats()
         self._sleep = sleep
+        self._clock = clock
         self._max_retries = max_retries
+        self._slots = asyncio.Semaphore(max_concurrent)
+        self._paused_until = 0.0
         self._etag_cache: dict[str, tuple[str, Any, Mapping[str, str]]] = {}
 
     async def rest_get(
@@ -174,7 +186,11 @@ class GitHubClient:
         params: Mapping[str, str] | None = None,
         json_body: Any = None,
     ) -> _RawResponse:
-        """Send a request, retrying transient failures, and map errors."""
+        """Send a request, retrying transient failures, and map errors.
+
+        A ``Retry-After`` pauses every request of this client, not only the one
+        that received it.
+        """
         for attempt in range(self._max_retries + 1):
             last_attempt = attempt == self._max_retries
             try:
@@ -191,11 +207,31 @@ class GitHubClient:
                 continue
             delay = _retry_after(raw)
             if delay is not None and delay <= MAX_RETRY_AFTER and not last_attempt:
-                await self._sleep(delay)
+                self._pause(delay)
                 continue
             _raise_for_status(raw)
             return raw
         raise GitHubTransportError("Retries exhausted")  # pragma: no cover
+
+    async def _acquire_slot(self) -> None:
+        """Take a free slot once no ``Retry-After`` pause is running.
+
+        The pause is checked again after the slot is taken: a request that
+        queued for a slot before the pause began must not send during it. A
+        request never sleeps while it holds a slot.
+        """
+        while True:
+            remaining = self._paused_until - self._clock()
+            if remaining > 0:
+                await self._sleep(remaining)
+            await self._slots.acquire()
+            if self._paused_until <= self._clock():
+                return
+            self._slots.release()
+
+    def _pause(self, delay: float) -> None:
+        """Hold back every request for ``delay`` seconds from now."""
+        self._paused_until = max(self._paused_until, self._clock() + delay)
 
     async def _send(
         self,
@@ -205,7 +241,8 @@ class GitHubClient:
         params: Mapping[str, str] | None,
         json_body: Any,
     ) -> _RawResponse:
-        """Perform one HTTP exchange and read the body."""
+        """Perform one HTTP exchange in a free slot and read the body."""
+        await self._acquire_slot()
         try:
             with self.stats.track():
                 return await self._exchange(method, url, headers, params, json_body)
@@ -213,6 +250,8 @@ class GitHubClient:
             raise GitHubTransportError(
                 f"Error communicating with GitHub: {err}"
             ) from err
+        finally:
+            self._slots.release()
 
     async def _exchange(
         self,

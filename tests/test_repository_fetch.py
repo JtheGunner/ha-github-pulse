@@ -14,6 +14,8 @@ from custom_components.github_pulse.api import (
     GitHubAuthError,
     GitHubClient,
     GitHubError,
+    GitHubForbiddenError,
+    GitHubNotFoundError,
     GitHubRateLimitError,
     GraphQLResult,
 )
@@ -344,6 +346,28 @@ async def test_total_downloads_sum_every_release_asset() -> None:
     ]
 
     assert await fetch_total_downloads(client, "a/b") == 10
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        GitHubForbiddenError("Forbidden", status=403),
+        GitHubNotFoundError("Gone", status=404),
+    ],
+)
+async def test_unreadable_repository_has_no_downloads(error: GitHubError) -> None:
+    client = AsyncMock(spec=GitHubClient)
+    client.rest_get_pages.side_effect = error
+
+    assert await fetch_total_downloads(client, "a/gone") is None
+
+
+async def test_server_error_of_downloads_propagates() -> None:
+    client = AsyncMock(spec=GitHubClient)
+    client.rest_get_pages.side_effect = GitHubError("Bad Gateway", status=502)
+
+    with pytest.raises(GitHubError):
+        await fetch_total_downloads(client, "a/b")
 
 
 def _subentry(name: str) -> ConfigSubentryData:

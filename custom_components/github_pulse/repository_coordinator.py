@@ -86,7 +86,7 @@ class RepositoryCoordinator(GitHubPulseCoordinator):
             previous=(self.data or {}).get(GROUP_OVERVIEW),
         )
 
-    async def _fetch_downloads(self) -> dict[str, int]:
+    async def _fetch_downloads(self) -> dict[str, int | None]:
         totals = await asyncio.gather(
             *(fetch_total_downloads(self.client, name) for name in self.repositories)
         )

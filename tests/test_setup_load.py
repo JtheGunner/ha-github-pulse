@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from custom_components.github_pulse.api.client import MAX_CONCURRENT_REQUESTS
 from custom_components.github_pulse.const import (
     CONF_ACTIONS,
     CONF_MODULES,
@@ -25,7 +26,7 @@ from custom_components.github_pulse.const import (
 )
 from custom_components.github_pulse.repository_coordinator import REPOSITORY_GROUPS
 from freezegun.api import FrozenDateTimeFactory
-from homeassistant.config_entries import ConfigSubentryData
+from homeassistant.config_entries import ConfigEntryState, ConfigSubentryData
 from homeassistant.const import CONF_ACCESS_TOKEN
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -126,7 +127,7 @@ def _entry(count: int) -> MockConfigEntry:
 async def test_setup_with_many_repositories_baseline(
     hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
 ) -> None:
-    """Today every group runs unthrottled: HGP-77 caps the requests in flight."""
+    """Coordinators, Actions repositories and batches run side by side, capped."""
     patch_session(_RoutingSession())
     entry = _entry(REPOSITORY_COUNT)
     entry.add_to_hass(hass)
@@ -137,12 +138,13 @@ async def test_setup_with_many_repositories_baseline(
     stats = entry.runtime_data.client.stats
     assert stats.per_group == BASE_GROUPS
     assert stats.total == 60
+    assert stats.peak_in_flight == MAX_CONCURRENT_REQUESTS
 
 
 async def test_setup_with_every_repository_group_baseline(
     hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
 ) -> None:
-    """With traffic and downloads on, far more than 100 requests are in flight."""
+    """With traffic and downloads on, the client keeps 8 requests in flight."""
     patch_session(_RoutingSession())
     entry = _entry(REPOSITORY_COUNT)
     entry.add_to_hass(hass)
@@ -161,4 +163,80 @@ async def test_setup_with_every_repository_group_baseline(
         "repositories.traffic": 4 * REPOSITORY_COUNT,
     }
     assert stats.total == 285
-    assert stats.peak_in_flight > 100
+    assert stats.peak_in_flight == MAX_CONCURRENT_REQUESTS
+
+
+class _FailingActionsSession(_RoutingSession):
+    """Answer like ``_RoutingSession`` but reject the Actions listings."""
+
+    def __init__(self, actions: FakeResponse, overview: FakeResponse | None = None):
+        super().__init__()
+        self._actions = actions
+        self._overview = overview
+
+    def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+        if url.endswith("/actions/runs"):
+            return self._actions
+        payload = kwargs.get("json")
+        if self._overview and payload and "repository(owner" in payload["query"]:
+            return self._overview
+        return super().request(method, url, **kwargs)
+
+
+def _reauth_started(hass: HomeAssistant) -> bool:
+    return any(
+        flow["context"]["source"] == "reauth"
+        for flow in hass.config_entries.flow.async_progress()
+    )
+
+
+async def test_auth_failure_during_parallel_setup_starts_reauth(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    patch_session(
+        _FailingActionsSession(FakeResponse(401, {"message": "Bad credentials"}))
+    )
+    entry = _entry(3)
+    entry.add_to_hass(hass)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert _reauth_started(hass)
+
+
+async def test_auth_failure_wins_over_an_unavailable_coordinator(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    patch_session(
+        _FailingActionsSession(
+            FakeResponse(401, {"message": "Bad credentials"}),
+            overview=FakeResponse(200, {"errors": [{"type": "SOMETHING"}]}),
+        )
+    )
+    entry = _entry(3)
+    entry.add_to_hass(hass)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert _reauth_started(hass)
+
+
+async def test_unavailable_coordinator_retries_setup_later(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    patch_session(
+        _FailingActionsSession(
+            FakeResponse(200, {"workflow_runs": []}),
+            overview=FakeResponse(200, {"errors": [{"type": "SOMETHING"}]}),
+        )
+    )
+    entry = _entry(3)
+    entry.add_to_hass(hass)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY

@@ -5,11 +5,18 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from custom_components.github_pulse.actions_coordinator import (
     GROUP_RUNS,
     actions_repositories,
+)
+from custom_components.github_pulse.api import (
+    GitHubError,
+    GitHubNotFoundError,
+    GitHubRateLimitError,
+    GitHubTransportError,
 )
 from custom_components.github_pulse.const import (
     CONF_ACTIONS,
@@ -169,3 +176,62 @@ async def test_a_repository_without_actions_access_is_unavailable(
     )
     assert entry.runtime_data.actions.data[GROUP_RUNS]["o/hidden-actions"] is None
     assert _state(hass, "o/with-actions", "actions_last_result").state == "failure"
+
+
+async def test_transport_error_keeps_previous_runs_of_that_repository(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    entry = await _setup(hass, patch_session)
+    coordinator = entry.runtime_data.actions
+    before = coordinator.data[GROUP_RUNS]["o/with-actions"]
+
+    async def fetch(client: Any, full_name: str, now: Any) -> list[Any]:
+        if full_name == "o/with-actions":
+            raise GitHubTransportError("connection reset")
+        raise GitHubNotFoundError("Not Found", status=404)
+
+    with patch(
+        "custom_components.github_pulse.actions_coordinator.fetch_runs",
+        side_effect=fetch,
+    ):
+        await coordinator.async_refresh()
+
+    assert coordinator.last_update_success
+    assert coordinator.data[GROUP_RUNS]["o/with-actions"] is before
+    assert coordinator.data[GROUP_RUNS]["o/hidden-actions"] is None
+
+
+async def test_server_error_of_every_repository_fails_the_group(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    entry = await _setup(hass, patch_session)
+    coordinator = entry.runtime_data.actions
+
+    with patch(
+        "custom_components.github_pulse.actions_coordinator.fetch_runs",
+        side_effect=GitHubError("Bad Gateway", status=502),
+    ):
+        await coordinator.async_refresh()
+
+    assert not coordinator.last_update_success
+    assert "runs" in coordinator.errors
+
+
+async def test_rate_limit_of_one_repository_fails_the_group(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    entry = await _setup(hass, patch_session)
+    coordinator = entry.runtime_data.actions
+
+    async def fetch(client: Any, full_name: str, now: Any) -> list[Any]:
+        if full_name == "o/with-actions":
+            raise GitHubRateLimitError("API rate limit exceeded")
+        return []
+
+    with patch(
+        "custom_components.github_pulse.actions_coordinator.fetch_runs",
+        side_effect=fetch,
+    ):
+        await coordinator.async_refresh()
+
+    assert not coordinator.last_update_success
