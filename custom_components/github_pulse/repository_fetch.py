@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -258,44 +259,61 @@ async def fetch_snapshots(
     """Fetch every repository; one that cannot be read maps to ``None``.
 
     All names go into one request (in batches of ``BATCH_SIZE`` for very long
-    lists), so tracking another repository adds no request.
+    lists, sent side by side), so tracking another repository adds no request.
 
     A batch that fails with a transient error keeps the repositories of the
     other batches intact: its repositories fall back to their ``previous``
     snapshot. Authentication, permission and rate-limit errors abort the whole
     fetch, and so does a failure of every batch.
     """
+    batches = [
+        repositories[start : start + BATCH_SIZE]
+        for start in range(0, len(repositories), BATCH_SIZE)
+    ]
+    outcomes = await asyncio.gather(
+        *(_fetch_batch(client, batch, today, zone) for batch in batches)
+    )
     result: dict[str, RepositorySnapshot | None] = {}
     failures: list[GitHubError] = []
-    for start in range(0, len(repositories), BATCH_SIZE):
-        batch = repositories[start : start + BATCH_SIZE]
-        query, variables = build_query(batch, today, zone)
-        try:
-            response = await client.graphql(query, variables)
-        except GitHubAuthError, GitHubForbiddenError, GitHubRateLimitError:
-            raise
-        except GitHubError as err:
-            LOGGER.debug("Repository batch %s failed: %s", start // BATCH_SIZE, err)
-            failures.append(err)
+    for batch, outcome in zip(batches, outcomes, strict=True):
+        if isinstance(outcome, GitHubError):
+            failures.append(outcome)
             for full_name in batch:
                 result[full_name] = (previous or {}).get(full_name)
             continue
-        for index, full_name in enumerate(batch):
-            raw = response.data.get(f"r{index}")
-            result[full_name] = (
-                None
-                if raw is None
-                else parse_snapshot(
-                    raw,
-                    today,
-                    zone,
-                    pull_requests=response.data.get(f"p{index}"),
-                    issues=response.data.get(f"i{index}"),
-                )
-            )
-    if failures and len(failures) == -(-len(repositories) // BATCH_SIZE):
+        result.update(outcome)
+    if failures and len(failures) == len(batches):
         raise failures[0]
     return result
+
+
+async def _fetch_batch(
+    client: GitHubClient, batch: Sequence[str], today: date, zone: ZoneInfo
+) -> dict[str, RepositorySnapshot | None] | GitHubError:
+    """Fetch one batch; return its transient error instead of raising it.
+
+    Authentication, permission and rate-limit errors propagate.
+    """
+    query, variables = build_query(batch, today, zone)
+    try:
+        response = await client.graphql(query, variables)
+    except GitHubAuthError, GitHubForbiddenError, GitHubRateLimitError:
+        raise
+    except GitHubError as err:
+        LOGGER.debug("Repository batch starting with %s failed: %s", batch[0], err)
+        return err
+    return {
+        full_name: None
+        if (raw := response.data.get(f"r{index}")) is None
+        else parse_snapshot(
+            raw,
+            today,
+            zone,
+            pull_requests=response.data.get(f"p{index}"),
+            issues=response.data.get(f"i{index}"),
+        )
+        for index, full_name in enumerate(batch)
+    }
 
 
 async def fetch_total_downloads(client: GitHubClient, full_name: str) -> int | None:

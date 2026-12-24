@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Collection
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -67,22 +68,30 @@ class ActionsCoordinator(GitHubPulseCoordinator):
         rate-limit errors abort the group.
         """
         now = dt_util.utcnow()
-        previous = (self.data or {}).get(GROUP_RUNS, {})
-        result: dict[str, list[WorkflowRun] | None] = {}
-        failures: list[GitHubError] = []
-        for full_name in self.repositories:
-            try:
-                result[full_name] = await fetch_runs(self.client, full_name, now)
-            except GitHubForbiddenError, GitHubNotFoundError:
-                result[full_name] = None
-            except GitHubError as err:
-                if not _is_transient(err):
-                    raise
-                failures.append(err)
-                result[full_name] = previous.get(full_name)
+        outcomes = await asyncio.gather(
+            *(self._fetch_repository(name, now) for name in self.repositories)
+        )
+        failures = [error for _, error in outcomes if error is not None]
         if failures and len(failures) == len(self.repositories):
             raise failures[0]
-        return result
+        return dict(zip(self.repositories, (runs for runs, _ in outcomes), strict=True))
+
+    async def _fetch_repository(
+        self, full_name: str, now: datetime
+    ) -> tuple[list[WorkflowRun] | None, GitHubError | None]:
+        """Return the runs of one repository and its transient error, if any.
+
+        Authentication, rate-limit and other lasting errors propagate.
+        """
+        try:
+            return await fetch_runs(self.client, full_name, now), None
+        except GitHubForbiddenError, GitHubNotFoundError:
+            return None, None
+        except GitHubError as err:
+            if not _is_transient(err):
+                raise
+            previous = (self.data or {}).get(GROUP_RUNS, {})
+            return previous.get(full_name), err
 
 
 def _is_transient(error: GitHubError) -> bool:

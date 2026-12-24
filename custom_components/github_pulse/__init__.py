@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Callable, Coroutine
 from functools import partial
@@ -10,6 +11,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ACCESS_TOKEN, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -72,12 +74,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: GitHubPulseConfigEntry) 
         modules=frozenset(entry.data[CONF_MODULES]),
         settings=settings,
     )
-    if MODULE_PROFILE in entry.runtime_data.modules:
+    data = entry.runtime_data
+    if MODULE_PROFILE in data.modules:
         history = HistoryStore(hass, entry.entry_id)
         await history.async_load()
         languages = LanguageStore(hass, entry.entry_id)
         await languages.async_load()
-        profile = ProfileCoordinator(
+        data.profile = ProfileCoordinator(
             hass,
             entry,
             settings=settings,
@@ -85,32 +88,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: GitHubPulseConfigEntry) 
             languages=languages,
             active_groups=_profile_groups(hass, entry),
         )
-        await profile.async_config_entry_first_refresh()
-        entry.runtime_data.profile = profile
-    if MODULE_REPOSITORIES in entry.runtime_data.modules and tracked_repositories(
-        entry
-    ):
-        repositories = RepositoryCoordinator(
+    if MODULE_REPOSITORIES in data.modules and tracked_repositories(entry):
+        data.repositories = RepositoryCoordinator(
             hass,
             entry,
             settings=settings,
             active_groups=_repository_groups(hass, entry),
         )
-        await repositories.async_config_entry_first_refresh()
-        entry.runtime_data.repositories = repositories
-    if MODULE_REPOSITORIES in entry.runtime_data.modules and actions_repositories(
-        entry
-    ):
-        actions = ActionsCoordinator(
+    if MODULE_REPOSITORIES in data.modules and actions_repositories(entry):
+        data.actions = ActionsCoordinator(
             hass, entry, active_groups=_actions_groups(hass, entry)
         )
-        await actions.async_config_entry_first_refresh()
-        entry.runtime_data.actions = actions
     _release_account_device(hass, entry)
     for subentry_id, subentry in query_subentries(entry):
-        query = QueryCoordinator(hass, entry, subentry)
-        await query.async_refresh()
-        entry.runtime_data.queries[subentry_id] = query
+        data.queries[subentry_id] = QueryCoordinator(hass, entry, subentry)
+    await _async_first_refreshes(data)
     await _async_setup_events(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload_on_change(entry)))
@@ -123,6 +115,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: GitHubPulseConfigEntry) 
         stats.peak_in_flight,
     )
     return True
+
+
+async def _async_first_refreshes(data: GitHubPulseData) -> None:
+    """Run the first refresh of every coordinator at the same time.
+
+    A failing account coordinator fails the setup, as it did when they ran one
+    after the other. An authentication failure wins over any other error, so
+    reauthentication starts even when another coordinator is also unavailable.
+    A custom query never fails the setup.
+    """
+    required = [
+        c for c in (data.profile, data.repositories, data.actions) if c is not None
+    ]
+    results = await asyncio.gather(
+        *(c.async_config_entry_first_refresh() for c in required),
+        *(query.async_refresh() for query in data.queries.values()),
+        return_exceptions=True,
+    )
+    errors = [r for r in results if isinstance(r, BaseException)]
+    for error in errors:
+        if not isinstance(error, Exception):
+            raise error
+    for error in errors:
+        if isinstance(error, ConfigEntryAuthFailed):
+            raise error
+    if errors:
+        raise errors[0]
 
 
 def _release_account_device(hass: HomeAssistant, entry: GitHubPulseConfigEntry) -> None:
