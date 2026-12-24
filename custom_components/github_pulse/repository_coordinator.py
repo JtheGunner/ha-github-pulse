@@ -32,7 +32,10 @@ GROUP_INTERVALS = {
     GROUP_TRAFFIC: timedelta(hours=1),
     GROUP_DOWNLOADS: timedelta(hours=6),
 }
-BACKGROUND_GROUPS = frozenset({GROUP_TRAFFIC, GROUP_DOWNLOADS})
+# Every group loads after setup: the overview takes one GraphQL request per batch
+# of repositories, which is what setup waited for longest. Without the profile
+# module the overview stays in setup, so an unreachable GitHub still retries it.
+BACKGROUND_GROUPS = frozenset({GROUP_OVERVIEW, GROUP_TRAFFIC, GROUP_DOWNLOADS})
 
 
 def repository_subentries(
@@ -58,8 +61,9 @@ def tracked_repositories(entry: GitHubPulseConfigEntry) -> list[str]:
 class RepositoryCoordinator(GitHubPulseCoordinator):
     """Refresh all tracked repositories together.
 
-    The overview is part of the first refresh; traffic and downloads load
-    after setup and then only once their interval has passed.
+    Every group loads after setup, the overview only when the profile module
+    is set up too; traffic and downloads are then fetched again only once
+    their interval has passed.
     """
 
     def __init__(
@@ -69,8 +73,12 @@ class RepositoryCoordinator(GitHubPulseCoordinator):
         *,
         settings: Settings,
         active_groups: Collection[str] = REPOSITORY_GROUPS,
+        defer_overview: bool = True,
     ) -> None:
-        """Create the coordinator for the entry's tracked repositories."""
+        """Create the coordinator for the entry's tracked repositories.
+
+        ``defer_overview`` is false when nothing else in setup reaches GitHub.
+        """
         self.repositories = tracked_repositories(config_entry)
         self._zone = settings.contribution_time_zone
         groups: dict[str, GroupFetcher] = {
@@ -88,7 +96,11 @@ class RepositoryCoordinator(GitHubPulseCoordinator):
             active_groups=active_groups,
             kind="repositories",
             group_intervals=GROUP_INTERVALS,
-            background_groups=BACKGROUND_GROUPS,
+            background_groups=(
+                BACKGROUND_GROUPS
+                if defer_overview
+                else BACKGROUND_GROUPS - {GROUP_OVERVIEW}
+            ),
         )
 
     async def _fetch_overview(self) -> dict[str, RepositorySnapshot | None]:

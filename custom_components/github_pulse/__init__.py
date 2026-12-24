@@ -94,6 +94,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GitHubPulseConfigEntry) 
             entry,
             settings=settings,
             active_groups=_repository_groups(hass, entry),
+            defer_overview=data.profile is not None,
         )
     if MODULE_REPOSITORIES in data.modules and actions_repositories(entry):
         data.actions = ActionsCoordinator(

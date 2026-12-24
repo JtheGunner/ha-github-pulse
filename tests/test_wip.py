@@ -173,7 +173,7 @@ async def test_the_sensors_report_the_figures_when_enabled(
         )
         registry.async_update_entity(sensor.entity_id, disabled_by=None)
     await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     states = {
         key: hass.states.get(

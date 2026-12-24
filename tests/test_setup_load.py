@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from custom_components.github_pulse.api import current_group
 from custom_components.github_pulse.api.client import MAX_CONCURRENT_REQUESTS
 from custom_components.github_pulse.const import (
     CONF_ACTIONS,
@@ -24,6 +25,7 @@ from custom_components.github_pulse.const import (
     DOMAIN,
     SUBENTRY_REPOSITORY,
 )
+from custom_components.github_pulse.profile_coordinator import PROFILE_GROUPS
 from custom_components.github_pulse.repository_coordinator import REPOSITORY_GROUPS
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import ConfigEntryState, ConfigSubentryData
@@ -251,8 +253,11 @@ async def test_a_failing_actions_listing_keeps_the_entry_loaded(
     assert entry.runtime_data.profile.last_update_success
 
 
+SETUP_GROUPS = frozenset({"profile.calendar", "profile.current", "profile.social"})
+
+
 class _GatedRoutingSession(_RoutingSession):
-    """Answer like ``_RoutingSession`` but hold every background endpoint."""
+    """Answer like ``_RoutingSession`` but hold every group outside the setup."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -260,14 +265,7 @@ class _GatedRoutingSession(_RoutingSession):
 
     def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
         response = super().request(method, url, **kwargs)
-        query = (kwargs.get("json") or {}).get("query", "")
-        background = (
-            url.endswith(("/actions/runs", "/releases"))
-            or "/traffic/" in url
-            or "commitContributionsByRepository" in query
-            or re.search(r"m\d{6}:", query) is not None
-        )
-        if not background:
+        if current_group.get() in SETUP_GROUPS:
             return response
         return _GatedResponse(response.body, self.gate)
 
@@ -292,28 +290,34 @@ async def test_setup_does_not_wait_for_background_groups(
     entry = _entry(3)
     entry.add_to_hass(hass)
 
-    with patch(
-        "custom_components.github_pulse._repository_groups",
-        return_value=REPOSITORY_GROUPS,
+    with (
+        patch(
+            "custom_components.github_pulse._repository_groups",
+            return_value=REPOSITORY_GROUPS,
+        ),
+        patch(
+            "custom_components.github_pulse._profile_groups",
+            return_value=PROFILE_GROUPS,
+        ),
     ):
         async with asyncio.timeout(5):
             assert await hass.config_entries.async_setup(entry.entry_id)
 
         assert entry.state is ConfigEntryState.LOADED
         data = entry.runtime_data
-        assert set(data.profile.data) == {"calendar", "current"}
-        assert set(data.repositories.data) == {"overview"}
+        assert set(data.profile.data) == {"calendar", "current", "social"}
+        assert data.repositories.data == {}
         assert data.actions.data == {}
 
         session.gate.set()
         await hass.async_block_till_done(wait_background_tasks=True)
 
-    assert {"history", "languages"} <= set(data.profile.data)
+    assert {"history", "languages", "search", "rhythm", "wip"} <= set(data.profile.data)
     assert set(data.repositories.data) == {"overview", "traffic", "downloads"}
     assert set(data.actions.data) == {"runs"}
 
 
-async def test_unavailable_coordinator_retries_setup_later(
+async def test_a_failing_overview_keeps_the_entry_loaded(
     hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
 ) -> None:
     patch_session(
@@ -322,6 +326,29 @@ async def test_unavailable_coordinator_retries_setup_later(
             overview=FakeResponse(200, {"errors": [{"type": "SOMETHING"}]}),
         )
     )
+    entry = _entry(3)
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert "overview" in entry.runtime_data.repositories.errors
+
+
+class _GraphQLOutageSession(_RoutingSession):
+    """Answer every GraphQL query with an error, as during a GitHub outage."""
+
+    def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+        if kwargs.get("json"):
+            return FakeResponse(200, {"errors": [{"type": "SOMETHING"}]})
+        return super().request(method, url, **kwargs)
+
+
+async def test_a_github_outage_still_retries_setup(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    patch_session(_GraphQLOutageSession())
     entry = _entry(3)
     entry.add_to_hass(hass)
 

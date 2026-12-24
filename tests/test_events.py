@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 from custom_components.github_pulse.actions_coordinator import GROUP_RUNS
 from custom_components.github_pulse.analytics.actions import WorkflowRun
 from custom_components.github_pulse.events import EventDispatcher
+from custom_components.github_pulse.profile_coordinator import GROUP_SEARCH
+from custom_components.github_pulse.repository_coordinator import GROUP_OVERVIEW
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import async_capture_events
@@ -136,3 +139,50 @@ async def test_a_repository_without_actions_only_offers_release_events(
     state = hass.states.get(entity.entity_id)
 
     assert state.attributes["event_types"] == ["release_published"]
+
+
+def _overview(tag: str) -> dict[str, object]:
+    release = SimpleNamespace(tag=tag, name=tag, url="https://x", prerelease=False)
+    return {GROUP_OVERVIEW: {"o/r": SimpleNamespace(latest_release=release)}}
+
+
+def _search(*pull_ids: int) -> dict[str, object]:
+    pulls = [SimpleNamespace(id=pull_id) for pull_id in pull_ids]
+    return {GROUP_SEARCH: SimpleNamespace(review_pulls=pulls, merged_pulls=pulls)}
+
+
+async def test_a_late_overview_does_not_announce_known_releases(
+    hass: HomeAssistant,
+) -> None:
+    first = EventDispatcher(hass, "entry")
+    await first.async_load()
+    first.handle_repositories(_overview("v1"))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    events = async_capture_events(hass, "github_pulse_release_published")
+    second = EventDispatcher(hass, "entry")
+    await second.async_load()
+    second.handle_repositories({})
+    second.handle_repositories(_overview("v1"))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert events == []
+
+
+async def test_a_late_search_does_not_announce_known_pull_requests(
+    hass: HomeAssistant,
+) -> None:
+    first = EventDispatcher(hass, "entry")
+    await first.async_load()
+    first.handle_search(_search(7))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    seen: list[str] = []
+    second = EventDispatcher(hass, "entry")
+    await second.async_load()
+    second.async_add_listener(lambda event: seen.append(event.type))
+    second.handle_search({})
+    second.handle_search(_search(7))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert seen == []
