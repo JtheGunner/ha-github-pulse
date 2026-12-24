@@ -36,6 +36,8 @@ GROUP_INTERVALS = {
 # of repositories, which is what setup waited for longest. Without the profile
 # module the overview stays in setup, so an unreachable GitHub still retries it.
 BACKGROUND_GROUPS = frozenset({GROUP_OVERVIEW, GROUP_TRAFFIC, GROUP_DOWNLOADS})
+# These send requests per repository, so they load after the light groups.
+HEAVY_GROUPS = frozenset({GROUP_TRAFFIC, GROUP_DOWNLOADS})
 
 
 def repository_subentries(
@@ -101,6 +103,7 @@ class RepositoryCoordinator(GitHubPulseCoordinator):
                 if defer_overview
                 else BACKGROUND_GROUPS - {GROUP_OVERVIEW}
             ),
+            heavy_groups=HEAVY_GROUPS,
         )
 
     async def _fetch_overview(self) -> dict[str, RepositorySnapshot | None]:
