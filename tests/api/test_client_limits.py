@@ -78,24 +78,27 @@ async def test_backoff_does_not_hold_a_slot() -> None:
 
 
 async def test_retry_after_pauses_other_requests() -> None:
+    now = 1000.0
     delays: list[float] = []
     second_may_start = asyncio.Event()
     both_paused = asyncio.Event()
 
     async def sleep(delay: float) -> None:
+        nonlocal now
         delays.append(delay)
         if len(delays) == 1:
             second_may_start.set()
             await both_paused.wait()
         else:
             both_paused.set()
+        now = max(now, 1000.0 + delay)
 
     session = FakeSession(
         FakeResponse(403, {"message": "secondary rate limit"}, {"Retry-After": "7"}),
         FakeResponse(200, {"ok": True}),
         FakeResponse(200, {"ok": True}),
     )
-    client = GitHubClient(session, "token", sleep=sleep, clock=lambda: 1000.0)  # type: ignore[arg-type]
+    client = GitHubClient(session, "token", sleep=sleep, clock=lambda: now)  # type: ignore[arg-type]
 
     first = asyncio.create_task(client.rest_get("/first"))
     await second_may_start.wait()
@@ -104,3 +107,44 @@ async def test_retry_after_pauses_other_requests() -> None:
     assert second.data == {"ok": True}
     assert (await first).data == {"ok": True}
     assert delays == [7.0, 7.0]
+
+
+async def test_queued_request_waits_for_a_pause_set_while_it_queued() -> None:
+    now = 1000.0
+    gate = asyncio.Event()
+    sent: list[tuple[str, float]] = []
+
+    async def sleep(delay: float) -> None:
+        nonlocal now
+        await asyncio.sleep(0)
+        now += delay
+
+    class _Session(FakeSession):
+        def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+            sent.append((url, now))
+            if url.endswith("/first") and len(sent) == 1:
+                return _GatedResponse(
+                    gate,
+                    status=403,
+                    body={"message": "secondary rate limit"},
+                    headers={"Retry-After": "7"},
+                )
+            return FakeResponse(200, {"ok": True})
+
+    client = GitHubClient(
+        _Session(),  # type: ignore[arg-type]
+        "token",
+        sleep=sleep,
+        clock=lambda: now,
+        max_concurrent=1,
+    )
+
+    first = asyncio.create_task(client.rest_get("/first"))
+    await _settle()
+    second = asyncio.create_task(client.rest_get("/second"))
+    await _settle()
+    gate.set()
+    await asyncio.gather(first, second)
+
+    second_sent_at = next(at for url, at in sent if url.endswith("/second"))
+    assert second_sent_at >= 1007.0

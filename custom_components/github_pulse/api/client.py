@@ -193,7 +193,6 @@ class GitHubClient:
         """
         for attempt in range(self._max_retries + 1):
             last_attempt = attempt == self._max_retries
-            await self._wait_for_pause()
             try:
                 raw = await self._send(method, url, headers, params, json_body)
             except GitHubTransportError:
@@ -214,11 +213,21 @@ class GitHubClient:
             return raw
         raise GitHubTransportError("Retries exhausted")  # pragma: no cover
 
-    async def _wait_for_pause(self) -> None:
-        """Wait while a ``Retry-After`` pause is running."""
-        remaining = self._paused_until - self._clock()
-        if remaining > 0:
-            await self._sleep(remaining)
+    async def _acquire_slot(self) -> None:
+        """Take a free slot once no ``Retry-After`` pause is running.
+
+        The pause is checked again after the slot is taken: a request that
+        queued for a slot before the pause began must not send during it. A
+        request never sleeps while it holds a slot.
+        """
+        while True:
+            remaining = self._paused_until - self._clock()
+            if remaining > 0:
+                await self._sleep(remaining)
+            await self._slots.acquire()
+            if self._paused_until <= self._clock():
+                return
+            self._slots.release()
 
     def _pause(self, delay: float) -> None:
         """Hold back every request for ``delay`` seconds from now."""
@@ -233,14 +242,16 @@ class GitHubClient:
         json_body: Any,
     ) -> _RawResponse:
         """Perform one HTTP exchange in a free slot and read the body."""
+        await self._acquire_slot()
         try:
-            async with self._slots:
-                with self.stats.track():
-                    return await self._exchange(method, url, headers, params, json_body)
+            with self.stats.track():
+                return await self._exchange(method, url, headers, params, json_body)
         except (ClientError, TimeoutError) as err:
             raise GitHubTransportError(
                 f"Error communicating with GitHub: {err}"
             ) from err
+        finally:
+            self._slots.release()
 
     async def _exchange(
         self,
