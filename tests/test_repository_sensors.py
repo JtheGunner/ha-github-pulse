@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
@@ -17,6 +17,12 @@ from custom_components.github_pulse.const import (
     CONF_TOKEN_TYPE,
     DOMAIN,
     SUBENTRY_REPOSITORY,
+)
+from custom_components.github_pulse.repository_coordinator import (
+    BACKGROUND_GROUPS,
+    GROUP_DOWNLOADS,
+    GROUP_INTERVALS,
+    GROUP_TRAFFIC,
 )
 from custom_components.github_pulse.sensor_repository import REPOSITORY_SENSORS
 from freezegun.api import FrozenDateTimeFactory
@@ -505,3 +511,11 @@ async def test_traffic_is_not_fetched_again_within_the_hour(
 
     assert fetched == 4
     assert len(session.traffic_urls) == fetched
+
+
+def test_traffic_and_downloads_have_their_own_minimum_intervals() -> None:
+    assert {
+        GROUP_TRAFFIC: timedelta(hours=1),
+        GROUP_DOWNLOADS: timedelta(hours=6),
+    } == GROUP_INTERVALS
+    assert {GROUP_TRAFFIC, GROUP_DOWNLOADS} == BACKGROUND_GROUPS
