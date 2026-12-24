@@ -40,8 +40,12 @@ account name or query text into diagnostics.
 - `tests/test_setup_load.py`: a routing fake session answers 45 repositories
   and yields to the loop per request so concurrency is observable. It pins the
   current request count and that peak concurrency exceeds 100.
-- A test pins that adding three repository subentries in a row runs three
-  entry setups today (HGP-77 changes it to one).
+- A second load test enables every repository group (traffic, downloads) and
+  pins that far more than 100 requests are in flight at once.
+- A flow test pins that adding several repositories in one go reloads the
+  entry once. The suspicion that every added repository triggers its own
+  reload turned out wrong: the flow adds them synchronously and the update
+  listener coalesces the changes.
 
 ## Left to the builder
 

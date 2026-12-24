@@ -65,6 +65,7 @@
 **Files:**
 - Create: `tests/test_setup_load.py`
 
-- [ ] `test_setup_with_45_repositories_baseline`: routing fake (GraphQL by query content, REST by path, `await asyncio.sleep(0)` per request), modules profile+repositories, 45 repositories, Actions on all. Assert the exact total request count observed and `peak_in_flight > 100`; docstring says HGP-77 tightens both.
-- [ ] `test_adding_three_repositories_runs_three_setups`: entry loaded, add three repository subentries via `async_add_subentry`, block till done, spy on `async_setup_entry` → 3 calls; docstring says HGP-77 expects 1.
+- [ ] `test_setup_with_45_repositories_baseline`: routing fake (GraphQL by query content, REST by path, `await asyncio.sleep(0)` per request), modules profile+repositories, 45 repositories, Actions on all. Pin the per-group request counts; docstring says HGP-77 changes them.
+- [ ] `test_setup_with_every_repository_group_baseline`: same with `_repository_groups` patched to all groups; pin per-group counts and `peak_in_flight > 100`.
+- [ ] `tests/test_repository_flow.py::test_adding_several_repositories_reloads_the_entry_once`: submit three repositories through the flow, spy on `async_setup_entry` → 1 call (the multiple-reload suspicion was disproved).
 - [ ] Commit `test: pin setup load and reload count as a baseline`.

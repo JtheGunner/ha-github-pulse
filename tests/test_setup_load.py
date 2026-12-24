@@ -1,0 +1,164 @@
+"""Baseline of the load an entry with many repositories puts on GitHub.
+
+These tests pin today's request count and concurrency, so the performance work
+(HGP-77, HGP-78) can show its effect: they are expected to change with it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from custom_components.github_pulse.const import (
+    CONF_ACTIONS,
+    CONF_MODULES,
+    CONF_OWNER,
+    CONF_REPOSITORY,
+    CONF_TOKEN_TYPE,
+    DOMAIN,
+    SUBENTRY_REPOSITORY,
+)
+from custom_components.github_pulse.repository_coordinator import REPOSITORY_GROUPS
+from freezegun.api import FrozenDateTimeFactory
+from homeassistant.config_entries import ConfigSubentryData
+from homeassistant.const import CONF_ACCESS_TOKEN
+from homeassistant.core import HomeAssistant
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from tests.fake_http import FakeResponse, FakeSession, _contribution_response
+from tests.test_repository_fetch import RAW
+from tests.test_traffic_fetch import RESPONSES as TRAFFIC
+
+NOW = datetime(2026, 10, 25, 12, tzinfo=UTC)
+REPOSITORY_COUNT = 45
+# Requests of the groups that run with the default sensors: history and
+# languages are backfilled in 4 requests each (3 years in chunks of 12 months),
+# the repositories go out in batches of 10, and every repository with Actions
+# tracking is asked for its runs one after the other.
+BASE_GROUPS = {
+    "profile.calendar": 1,
+    "profile.current": 1,
+    "profile.history": 4,
+    "profile.languages": 4,
+    "repositories.overview": 5,
+    "actions.runs": REPOSITORY_COUNT,
+}
+
+
+@pytest.fixture(autouse=True)
+def _freeze(freezer: FrozenDateTimeFactory) -> None:
+    freezer.move_to(NOW)
+
+
+class _YieldingResponse(FakeResponse):
+    """A response that gives other requests a chance to start first."""
+
+    async def __aenter__(self) -> FakeResponse:
+        await asyncio.sleep(0)
+        return await super().__aenter__()
+
+
+def _graphql(query: str) -> Any:
+    if "repository(owner" in query:
+        data: dict[str, Any] = dict.fromkeys(
+            re.findall(r"(r\d+): repository", query), RAW
+        )
+        for alias in re.findall(r"([pi]\d+): search", query):
+            data[alias] = {"issueCount": 1}
+        return {"data": data}
+    if "followers" in query:
+        counts = {"followers": {"totalCount": 1}, "following": {"totalCount": 1}}
+        return {"data": {"user": counts}}
+    return _contribution_response(query).body
+
+
+def _rest(url: str) -> Any:
+    for suffix, body in TRAFFIC.items():
+        if url.endswith(suffix):
+            return body
+    if url.endswith("/releases"):
+        return [{"assets": [{"download_count": 1}]}]
+    if url.endswith("/actions/runs"):
+        return {"workflow_runs": []}
+    if url.endswith("/search/issues"):
+        return {"total_count": 0, "items": []}
+    return []
+
+
+class _RoutingSession(FakeSession):
+    """Answer every endpoint the integration calls, by URL and query."""
+
+    def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+        payload = kwargs.get("json")
+        body = _graphql(payload["query"]) if payload else _rest(url)
+        return _YieldingResponse(body=body)
+
+
+def _repository(index: int) -> ConfigSubentryData:
+    name = f"octocat/repo-{index:02d}"
+    return ConfigSubentryData(
+        data={CONF_REPOSITORY: name, CONF_ACTIONS: True},
+        subentry_type=SUBENTRY_REPOSITORY,
+        title=name,
+        unique_id=name,
+    )
+
+
+def _entry(count: int) -> MockConfigEntry:
+    return MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="octocat",
+        data={
+            CONF_ACCESS_TOKEN: "token",
+            CONF_OWNER: "octocat",
+            CONF_TOKEN_TYPE: "classic",
+            CONF_MODULES: ["profile", "repositories"],
+        },
+        subentries_data=[_repository(index) for index in range(count)],
+    )
+
+
+async def test_setup_with_many_repositories_baseline(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    """Today every group runs unthrottled: HGP-77 caps the requests in flight."""
+    patch_session(_RoutingSession())
+    entry = _entry(REPOSITORY_COUNT)
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    stats = entry.runtime_data.client.stats
+    assert stats.per_group == BASE_GROUPS
+    assert stats.total == 60
+
+
+async def test_setup_with_every_repository_group_baseline(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    """With traffic and downloads on, far more than 100 requests are in flight."""
+    patch_session(_RoutingSession())
+    entry = _entry(REPOSITORY_COUNT)
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.github_pulse._repository_groups",
+        return_value=REPOSITORY_GROUPS,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    stats = entry.runtime_data.client.stats
+    assert stats.per_group == {
+        **BASE_GROUPS,
+        "repositories.downloads": REPOSITORY_COUNT,
+        "repositories.traffic": 4 * REPOSITORY_COUNT,
+    }
+    assert stats.total == 285
+    assert stats.peak_in_flight > 100

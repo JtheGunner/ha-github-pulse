@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
+from unittest.mock import patch
 
 import pytest
+from custom_components.github_pulse import async_setup_entry
 from custom_components.github_pulse.api.repository import parse_repository_name
 from custom_components.github_pulse.const import (
     CONF_ACTIONS,
@@ -322,6 +324,34 @@ async def test_several_repositories_are_added_at_once(
         "Octocat/Hello-World",
         "Octocat/Spoon-Knife",
     }
+
+
+async def test_adding_several_repositories_reloads_the_entry_once(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    def info(name: str) -> FakeResponse:
+        return FakeResponse(
+            200,
+            {
+                "full_name": name,
+                "default_branch": "main",
+                "private": False,
+                "archived": False,
+            },
+        )
+
+    entry = await _setup(
+        hass, patch_session, NO_REPOS, REPO, info("Octocat/A"), info("Octocat/B")
+    )
+
+    with patch(
+        "custom_components.github_pulse.async_setup_entry", wraps=async_setup_entry
+    ) as setup:
+        await _submit(hass, entry, ["octocat/hello-world", "octocat/a", "octocat/b"])
+        await hass.async_block_till_done()
+
+    assert len(entry.subentries) == 3
+    assert setup.call_count == 1
 
 
 async def test_a_failing_repository_blocks_the_batch_and_is_named(
