@@ -149,7 +149,7 @@ async def test_the_sensors_report_the_rhythm_when_enabled(
         )
         registry.async_update_entity(sensor.entity_id, disabled_by=None)
     await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     states = {
         e.unique_id.split("_", 1)[1]: hass.states.get(e.entity_id)

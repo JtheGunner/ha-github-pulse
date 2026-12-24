@@ -22,6 +22,7 @@ from custom_components.github_pulse.repository_coordinator import (
     BACKGROUND_GROUPS,
     GROUP_DOWNLOADS,
     GROUP_INTERVALS,
+    GROUP_OVERVIEW,
     GROUP_TRAFFIC,
 )
 from custom_components.github_pulse.sensor_repository import REPOSITORY_SENSORS
@@ -518,4 +519,4 @@ def test_traffic_and_downloads_have_their_own_minimum_intervals() -> None:
         GROUP_TRAFFIC: timedelta(hours=1),
         GROUP_DOWNLOADS: timedelta(hours=6),
     } == GROUP_INTERVALS
-    assert {GROUP_TRAFFIC, GROUP_DOWNLOADS} == BACKGROUND_GROUPS
+    assert {GROUP_TRAFFIC, GROUP_DOWNLOADS, GROUP_OVERVIEW} == BACKGROUND_GROUPS

@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Setup waits only for the current periods, the contribution calendar, the follower and following counts and custom queries. Repository values and the search, rhythm and work-in-progress sensors now load in the background too, so they are briefly unavailable after a start. Without the Profile module the repository values stay part of setup.
+- A failing repository overview no longer delays setup when the Profile module is on; the repository sensors stay unavailable until the next refresh succeeds.
+- The debug log of a setup shows how long the first refreshes, the events and the platforms took.
+
 ## [1.9.0] - 2026-12-24
 
 ### Added

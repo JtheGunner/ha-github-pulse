@@ -40,9 +40,13 @@ GROUP_SEARCH = "search"
 GROUP_RHYTHM = "rhythm"
 GROUP_WIP = "wip"
 GROUP_SOCIAL = "social"
-# Filling the monthly stores can take one request per year of history, so they
-# load after setup; the first refresh shows the months stored on disk.
-BACKGROUND_GROUPS = frozenset({GROUP_HISTORY, GROUP_LANGUAGES})
+# Filling the monthly stores can take one request per year of history, and the
+# search, rhythm and work-in-progress groups take several requests each, so they
+# load after setup; the first refresh shows the months stored on disk. Setup
+# waits only for the current periods, the calendar and the social counts.
+BACKGROUND_GROUPS = frozenset(
+    {GROUP_HISTORY, GROUP_LANGUAGES, GROUP_SEARCH, GROUP_RHYTHM, GROUP_WIP}
+)
 PROFILE_GROUPS = frozenset(
     {
         GROUP_CURRENT,
