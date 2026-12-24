@@ -311,7 +311,7 @@ async def fetch_total_downloads(client: GitHubClient, full_name: str) -> int | N
     except GitHubForbiddenError, GitHubNotFoundError:
         return None
     return sum(
-        asset["download_count"]
+        int(asset["download_count"])
         for release in releases
         for asset in release.get("assets", [])
     )
