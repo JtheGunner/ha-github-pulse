@@ -39,14 +39,14 @@ NOW = datetime(2026, 10, 25, 12, tzinfo=UTC)
 REPOSITORY_COUNT = 45
 # Requests of the groups that run with the default sensors: history and
 # languages are backfilled in 4 requests each (3 years in chunks of 12 months),
-# the repositories go out in batches of 10, and every repository with Actions
+# the repositories go out in batches of 5, and every repository with Actions
 # tracking is asked for its runs one after the other.
 BASE_GROUPS = {
     "profile.calendar": 1,
     "profile.current": 1,
     "profile.history": 4,
     "profile.languages": 4,
-    "repositories.overview": 5,
+    "repositories.overview": 9,
     "actions.runs": REPOSITORY_COUNT,
 }
 
@@ -137,7 +137,7 @@ async def test_setup_with_many_repositories_baseline(
 
     stats = entry.runtime_data.client.stats
     assert stats.per_group == BASE_GROUPS
-    assert stats.total == 60
+    assert stats.total == 64
     assert stats.peak_in_flight == MAX_CONCURRENT_REQUESTS
 
 
@@ -162,7 +162,7 @@ async def test_setup_with_every_repository_group_baseline(
         "repositories.downloads": REPOSITORY_COUNT,
         "repositories.traffic": 4 * REPOSITORY_COUNT,
     }
-    assert stats.total == 285
+    assert stats.total == 289
     assert stats.peak_in_flight == MAX_CONCURRENT_REQUESTS
 
 

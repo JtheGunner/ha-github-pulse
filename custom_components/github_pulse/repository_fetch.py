@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from http import HTTPStatus
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -23,11 +24,15 @@ from .api import (
     GitHubForbiddenError,
     GitHubNotFoundError,
     GitHubRateLimitError,
+    GitHubTransportError,
 )
 from .const import LOGGER
 
 VISIBILITIES = ["public", "private", "internal"]
-BATCH_SIZE = 10
+BATCH_SIZE = 5
+TIMEOUT_STATUSES = frozenset(
+    {HTTPStatus.BAD_GATEWAY, HTTPStatus.SERVICE_UNAVAILABLE, HTTPStatus.GATEWAY_TIMEOUT}
+)
 COMMIT_PAGE = 100
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -258,13 +263,14 @@ async def fetch_snapshots(
 ) -> dict[str, RepositorySnapshot | None]:
     """Fetch every repository; one that cannot be read maps to ``None``.
 
-    All names go into one request (in batches of ``BATCH_SIZE`` for very long
-    lists, sent side by side), so tracking another repository adds no request.
+    Up to ``BATCH_SIZE`` names share one request, and the batches are sent side
+    by side. A batch that GitHub cannot answer in time (a 502/503/504 or a
+    network error) is halved and sent again instead of being repeated whole,
+    down to single repositories, which keep the client's normal retries.
 
-    A batch that fails with a transient error keeps the repositories of the
-    other batches intact: its repositories fall back to their ``previous``
-    snapshot. Authentication, permission and rate-limit errors abort the whole
-    fetch, and so does a failure of every batch.
+    A repository that still fails falls back to its ``previous`` snapshot, so
+    the others stay intact. Authentication, permission and rate-limit errors
+    abort the whole fetch, and so does a failure of every repository.
     """
     batches = [
         repositories[start : start + BATCH_SIZE]
@@ -275,33 +281,52 @@ async def fetch_snapshots(
     )
     result: dict[str, RepositorySnapshot | None] = {}
     failures: list[GitHubError] = []
-    for batch, outcome in zip(batches, outcomes, strict=True):
-        if isinstance(outcome, GitHubError):
-            failures.append(outcome)
-            for full_name in batch:
+    for outcome in outcomes:
+        for full_name, value in outcome.items():
+            if isinstance(value, GitHubError):
+                failures.append(value)
                 result[full_name] = (previous or {}).get(full_name)
-            continue
-        result.update(outcome)
-    if failures and len(failures) == len(batches):
+            else:
+                result[full_name] = value
+    if failures and len(failures) == len(repositories):
         raise failures[0]
     return result
 
 
+type _BatchOutcome = dict[str, RepositorySnapshot | GitHubError | None]
+
+
 async def _fetch_batch(
     client: GitHubClient, batch: Sequence[str], today: date, zone: ZoneInfo
-) -> dict[str, RepositorySnapshot | None] | GitHubError:
-    """Fetch one batch; return its transient error instead of raising it.
+) -> _BatchOutcome:
+    """Fetch one batch; map each repository to its snapshot or its error.
 
-    Authentication, permission and rate-limit errors propagate.
+    A batch of several repositories is sent without transient retries: when it
+    times out, its halves are fetched instead. Authentication, permission and
+    rate-limit errors propagate.
     """
     query, variables = build_query(batch, today, zone)
+    single = len(batch) == 1
     try:
-        response = await client.graphql(query, variables)
+        response = await client.graphql(query, variables, retry_transient=single)
     except GitHubAuthError, GitHubForbiddenError, GitHubRateLimitError:
         raise
     except GitHubError as err:
+        if not single and _is_transient(err):
+            LOGGER.debug(
+                "Repository batch of %d starting with %s failed (%s); halving",
+                len(batch),
+                batch[0],
+                err,
+            )
+            middle = len(batch) // 2
+            halves = await asyncio.gather(
+                _fetch_batch(client, batch[:middle], today, zone),
+                _fetch_batch(client, batch[middle:], today, zone),
+            )
+            return {**halves[0], **halves[1]}
         LOGGER.debug("Repository batch starting with %s failed: %s", batch[0], err)
-        return err
+        return dict.fromkeys(batch, err)
     return {
         full_name: None
         if (raw := response.data.get(f"r{index}")) is None
@@ -314,6 +339,11 @@ async def _fetch_batch(
         )
         for index, full_name in enumerate(batch)
     }
+
+
+def _is_transient(error: GitHubError) -> bool:
+    """Return whether an error may go away with a smaller query."""
+    return isinstance(error, GitHubTransportError) or error.status in TIMEOUT_STATUSES
 
 
 async def fetch_total_downloads(client: GitHubClient, full_name: str) -> int | None:

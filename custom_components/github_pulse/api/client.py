@@ -2,8 +2,8 @@
 
 The client has no Home Assistant imports so it can be tested in isolation. It
 caches REST responses by ETag (a ``304 Not Modified`` costs no rate limit) in
-a bounded least-recently-used cache, retries transient failures with a bounded backoff and keeps a shared
-:class:`RateBudget` up to date.
+a bounded least-recently-used cache, retries transient failures with a bounded
+backoff and keeps a shared :class:`RateBudget` up to date.
 """
 
 from __future__ import annotations
