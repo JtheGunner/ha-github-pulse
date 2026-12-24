@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -19,7 +20,7 @@ from custom_components.github_pulse.const import (
 )
 from custom_components.github_pulse.sensor_repository import REPOSITORY_SENSORS
 from freezegun.api import FrozenDateTimeFactory
-from homeassistant.config_entries import ConfigSubentryData
+from homeassistant.config_entries import ConfigEntryState, ConfigSubentryData
 from homeassistant.const import CONF_ACCESS_TOKEN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -242,7 +243,7 @@ async def test_enabling_the_downloads_sensor_fetches_that_group(
     registry.async_update_entity(total.entity_id, disabled_by=None)
     registry.async_update_entity(days.entity_id, disabled_by=None)
     await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert hass.states.get(total.entity_id).state == "120"
     assert hass.states.get(days.entity_id).state == "1"
@@ -361,6 +362,7 @@ async def test_enabling_traffic_sensors_reports_the_traffic(
 ) -> None:
     session = _TrafficSession()
     await _setup_traffic(hass, patch_session, session, enable=TRAFFIC_KEYS)
+    await hass.async_block_till_done(wait_background_tasks=True)
     repo = "Octocat/Hello-World"
 
     assert _state(hass, repo, "unique_visitors_14d").state == "12"
@@ -417,3 +419,89 @@ async def test_visibility_is_shown_by_default_and_follows_github(
     await hass.async_block_till_done()
 
     assert _state(hass, repo, "visibility").state == "public"
+
+
+class _GatedResponse(FakeResponse):
+    """A response that waits until the test opens its gate."""
+
+    gate: asyncio.Event | None = None
+
+    async def __aenter__(self) -> FakeResponse:
+        assert self.gate is not None
+        await self.gate.wait()
+        return await super().__aenter__()
+
+
+class _GatedTrafficSession(_TrafficSession):
+    """Answer like ``_TrafficSession`` but hold traffic until the gate opens."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate = asyncio.Event()
+
+    def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+        response = super().request(method, url, **kwargs)
+        if "/traffic/" not in url:
+            return response
+        gated = _GatedResponse(response.status, response.body, response.headers)
+        gated.gate = self.gate
+        return gated
+
+
+async def test_traffic_sensors_are_unavailable_until_the_background_load(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    session = _GatedTrafficSession()
+    async with asyncio.timeout(5):  # setup must not wait for the held traffic
+        await _setup_traffic(
+            hass, patch_session, session, enable=("unique_visitors_14d",)
+        )
+    repo = "Octocat/Hello-World"
+
+    assert _state(hass, repo, "unique_visitors_14d").state == "unavailable"
+    assert _state(hass, repo, "stars").state == "42"
+
+    session.gate.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert _state(hass, repo, "unique_visitors_14d").state == "12"
+
+
+class _BrokenTrafficSession(_TrafficSession):
+    """Answer like ``_TrafficSession`` but fail every traffic request."""
+
+    def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+        if "/traffic/" in url:
+            return FakeResponse(status=422, body={"message": "Unprocessable"})
+        return super().request(method, url, **kwargs)
+
+
+async def test_a_failing_background_group_keeps_the_entry_loaded(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    entry = await _setup_traffic(
+        hass, patch_session, _BrokenTrafficSession(), enable=("unique_visitors_14d",)
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    repo = "Octocat/Hello-World"
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert _state(hass, repo, "unique_visitors_14d").state == "unavailable"
+    assert _state(hass, repo, "stars").state == "42"
+    assert "traffic" in entry.runtime_data.repositories.errors
+
+
+async def test_traffic_is_not_fetched_again_within_the_hour(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    session = _TrafficSession()
+    entry = await _setup_traffic(
+        hass, patch_session, session, enable=("unique_visitors_14d",)
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    fetched = len(session.traffic_urls)
+
+    await entry.runtime_data.repositories.async_refresh()
+
+    assert fetched == 4
+    assert len(session.traffic_urls) == fetched

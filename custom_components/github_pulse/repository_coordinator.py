@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Collection
+from datetime import timedelta
 
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import HomeAssistant
@@ -25,6 +26,13 @@ GROUP_OVERVIEW = "overview"
 GROUP_DOWNLOADS = "downloads"
 GROUP_TRAFFIC = "traffic"
 REPOSITORY_GROUPS = frozenset({GROUP_OVERVIEW, GROUP_DOWNLOADS, GROUP_TRAFFIC})
+# Traffic changes at most hourly and download totals slowly; both cost several
+# REST requests per repository, so they are fetched less often and after setup.
+GROUP_INTERVALS = {
+    GROUP_TRAFFIC: timedelta(hours=1),
+    GROUP_DOWNLOADS: timedelta(hours=6),
+}
+BACKGROUND_GROUPS = frozenset({GROUP_TRAFFIC, GROUP_DOWNLOADS})
 
 
 def repository_subentries(
@@ -48,7 +56,11 @@ def tracked_repositories(entry: GitHubPulseConfigEntry) -> list[str]:
 
 
 class RepositoryCoordinator(GitHubPulseCoordinator):
-    """Refresh all tracked repositories together."""
+    """Refresh all tracked repositories together.
+
+    The overview is part of the first refresh; traffic and downloads load
+    after setup and then only once their interval has passed.
+    """
 
     def __init__(
         self,
@@ -75,6 +87,8 @@ class RepositoryCoordinator(GitHubPulseCoordinator):
             groups=groups,
             active_groups=active_groups,
             kind="repositories",
+            group_intervals=GROUP_INTERVALS,
+            background_groups=BACKGROUND_GROUPS,
         )
 
     async def _fetch_overview(self) -> dict[str, RepositorySnapshot | None]:

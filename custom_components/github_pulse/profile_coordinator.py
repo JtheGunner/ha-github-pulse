@@ -40,6 +40,9 @@ GROUP_SEARCH = "search"
 GROUP_RHYTHM = "rhythm"
 GROUP_WIP = "wip"
 GROUP_SOCIAL = "social"
+# Filling the monthly stores can take one request per year of history, so they
+# load after setup; the first refresh shows the months stored on disk.
+BACKGROUND_GROUPS = frozenset({GROUP_HISTORY, GROUP_LANGUAGES})
 PROFILE_GROUPS = frozenset(
     {
         GROUP_CURRENT,
@@ -101,7 +104,20 @@ class ProfileCoordinator(GitHubPulseCoordinator):
             groups=groups,
             active_groups=active_groups,
             kind="profile",
+            background_groups=BACKGROUND_GROUPS,
         )
+
+    def _initial_data(self) -> dict[str, Any]:
+        """Return the stored months of the history and language groups."""
+        stored = {
+            GROUP_HISTORY: dict(self._history.months),
+            GROUP_LANGUAGES: dict(self._languages.months),
+        }
+        return {
+            group: months
+            for group, months in stored.items()
+            if months and group in self.active_groups
+        }
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Refresh the groups, then import statistics when the user opted in."""
@@ -111,14 +127,14 @@ class ProfileCoordinator(GitHubPulseCoordinator):
         return data
 
     def _import_statistics(self, data: Mapping[str, Any]) -> None:
-        """Import the monthly series, unless they match the last import.
+        """Import the monthly series, unless none loaded yet or they match the last.
 
         The months are frozen values, so comparing them tells whether a
         refresh brought anything new for the recorder.
         """
         history = data.get(GROUP_HISTORY, {})
         languages = data.get(GROUP_LANGUAGES, {})
-        if self._imported == (history, languages):
+        if not (history or languages) or self._imported == (history, languages):
             return
         series = build_series(
             self.config_entry.runtime_data.login,

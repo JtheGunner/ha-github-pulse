@@ -34,7 +34,7 @@ async def test_a_failing_run_fires_one_bus_event(hass: HomeAssistant) -> None:
 
     dispatcher.handle_runs(_data(_run(2, "failure"), _run(1, "success")))
     dispatcher.handle_runs(_data(_run(2, "failure"), _run(1, "success")))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert len(events) == 1
     assert events[0].data["repository"] == "o/r"
@@ -46,13 +46,13 @@ async def test_a_restart_does_not_refire_old_events(hass: HomeAssistant) -> None
     await first.async_load()
     first.handle_runs(_data(_run(1, "success")))
     first.handle_runs(_data(_run(2, "failure"), _run(1, "success")))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     events = async_capture_events(hass, "github_pulse_workflow_failed")
     second = EventDispatcher(hass, "entry")
     await second.async_load()
     second.handle_runs(_data(_run(2, "failure"), _run(1, "success")))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert events == []
 
@@ -63,7 +63,7 @@ async def test_a_failure_during_downtime_fires_after_the_restart(
     first = EventDispatcher(hass, "entry")
     await first.async_load()
     first.handle_runs(_data(_run(1, "success")))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     events = async_capture_events(hass, "github_pulse_workflow_failed")
     second = EventDispatcher(hass, "entry")
@@ -114,7 +114,7 @@ async def test_event_entities_trigger_for_their_repository(
     dispatcher = entry.runtime_data.events
 
     dispatcher.handle_runs({GROUP_RUNS: {"o/with-actions": [_run(99999, "failure")]}})
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     state = hass.states.get(entity.entity_id)
     assert state.attributes["event_type"] == "workflow_failed"

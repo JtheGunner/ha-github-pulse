@@ -121,6 +121,7 @@ async def _setup(
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
     return entry
 
 
@@ -198,7 +199,7 @@ async def test_enabling_the_sensor_fetches_what_it_needs(
 
     registry.async_update_entity(sensor.entity_id, disabled_by=None)
     await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     state = hass.states.get(sensor.entity_id)
     assert state is not None

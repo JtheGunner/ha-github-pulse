@@ -111,7 +111,7 @@ async def _setup(
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     return entry
 
 
@@ -160,7 +160,7 @@ async def test_optional_entities_are_disabled_until_enabled(
         )
         registry.async_update_entity(entity.entity_id, disabled_by=None)
     await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert _state(hass, "o/with-actions", "actions_runs_today").state == "2"
     assert _state(hass, "o/with-actions", "actions_failure_rate_30d").state == "50.0"
