@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from custom_components.github_pulse.api.client import MAX_CONCURRENT_REQUESTS
 from custom_components.github_pulse.const import (
     CONF_ACTIONS,
     CONF_MODULES,
@@ -142,7 +143,7 @@ async def test_setup_with_many_repositories_baseline(
 async def test_setup_with_every_repository_group_baseline(
     hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
 ) -> None:
-    """With traffic and downloads on, far more than 100 requests are in flight."""
+    """With traffic and downloads on, the client keeps 8 requests in flight."""
     patch_session(_RoutingSession())
     entry = _entry(REPOSITORY_COUNT)
     entry.add_to_hass(hass)
@@ -161,4 +162,4 @@ async def test_setup_with_every_repository_group_baseline(
         "repositories.traffic": 4 * REPOSITORY_COUNT,
     }
     assert stats.total == 285
-    assert stats.peak_in_flight > 100
+    assert stats.peak_in_flight == MAX_CONCURRENT_REQUESTS
