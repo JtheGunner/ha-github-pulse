@@ -29,6 +29,9 @@ from .models import GitHubPulseConfigEntry
 
 SLOWDOWN_FACTOR = 4
 GROUP_TIMEOUT = 180  # seconds
+# A group with a minimum interval runs this much early, so polling jitter does
+# not push it to the refresh after the one it is due on.
+INTERVAL_SLACK = timedelta(minutes=1)
 
 ISSUE_RATE_LIMITED = "rate_limited"
 ISSUE_FORBIDDEN = "forbidden"
@@ -38,6 +41,7 @@ OUTAGE_STREAK = 2
 HTTP_SERVER_ERROR = 500
 
 type GroupFetcher = Callable[[], Awaitable[Any]]
+type Clock = Callable[[], float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +62,11 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     * A group that takes longer than ``group_timeout`` seconds counts as a
       failed group (a transport error), so one hanging request cannot hold
       the whole refresh.
+    * A group with an entry in ``group_intervals`` is skipped while its last
+      success is younger than that interval; it keeps its value and its error.
+    * Groups in ``background_groups`` are left out of the first refresh, so
+      setup only waits for cheap data. :meth:`async_load_background_groups`
+      fetches them afterwards; its failure never fails the coordinator.
     * An authentication error starts reauthentication.
     * A rate-limit or permission error raises a repair issue at once, an outage
       (network error or GitHub 5xx) after ``OUTAGE_STREAK`` failed refreshes in
@@ -80,6 +89,9 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         rate_resource: str = "graphql",
         kind: str | None = None,
         group_timeout: float = GROUP_TIMEOUT,
+        group_intervals: Mapping[str, timedelta] | None = None,
+        background_groups: Collection[str] = (),
+        clock: Clock = time.monotonic,
     ) -> None:
         """Create the coordinator for the given groups.
 
@@ -103,32 +115,86 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._rate_resource = rate_resource
         self._outage_streaks: dict[str, int] = {}
         self._group_timeout = group_timeout
+        self._group_intervals = dict(group_intervals or {})
+        self._background = frozenset(background_groups) & self._active
+        self._clock = clock
+        self._last_success: dict[str, float] = {}
+        self._first_refresh_done = False
+        self._background_only = False
 
     @property
     def active_groups(self) -> frozenset[str]:
         """Return the groups fetched on every refresh."""
         return self._active
 
+    @property
+    def has_background_groups(self) -> bool:
+        """Return whether some active groups wait for a load after setup."""
+        return bool(self._background)
+
+    async def async_load_background_groups(self) -> None:
+        """Fetch only the background groups, as a refresh that cannot fail.
+
+        A failing group keeps the coordinator available: its error is kept in
+        :attr:`errors` and its entities stay unavailable until it loads.
+        """
+        self._background_only = True
+        try:
+            await self.async_refresh()
+        finally:
+            self._background_only = False
+
+    def _initial_data(self) -> dict[str, Any]:
+        """Return values that are ready before the first fetch (none by default)."""
+        return {}
+
     @override
     async def _async_update_data(self) -> dict[str, Any]:
-        """Fetch every active group and merge the results."""
-        fetched = await asyncio.gather(
-            *(self._fetch(group) for group in sorted(self._active))
-        )
+        """Fetch every due group and merge the results."""
+        first_refresh = not self._first_refresh_done
+        self._first_refresh_done = True
+        due = self._due_groups(first_refresh=first_refresh)
+        fetched = await asyncio.gather(*(self._fetch(group) for group in due))
         successes = {g: value for g, value, error in fetched if error is None}
         failures = {g: error for g, _, error in fetched if error is not None}
 
         for error in failures.values():
             if isinstance(error, GitHubAuthError):
                 raise ConfigEntryAuthFailed(str(error)) from error
-        self.errors = {group: str(error) for group, error in failures.items()}
+        now = self._clock()
+        self._last_success.update(dict.fromkeys(successes, now))
+        self.errors = {
+            **{g: text for g, text in self.errors.items() if g not in due},
+            **{group: str(error) for group, error in failures.items()},
+        }
         self._sync_repair_issues(successes, failures)
         self._adapt_interval()
 
-        if failures and not successes:
+        if failures and not successes and not self._background_only:
             first = next(iter(failures.values()))
             raise UpdateFailed(f"Error communicating with GitHub: {first}") from first
-        return {**(self.data or {}), **successes}
+        base = self.data or {}
+        if first_refresh:
+            base = {**self._initial_data(), **base}
+        return {**base, **successes}
+
+    def _due_groups(self, *, first_refresh: bool) -> list[str]:
+        """Return the groups this refresh fetches, in a stable order."""
+        if self._background_only:
+            candidates = self._background
+        elif first_refresh:
+            candidates = self._active - self._background
+        else:
+            candidates = self._active
+        return sorted(group for group in candidates if self._is_due(group))
+
+    def _is_due(self, group: str) -> bool:
+        """Return whether a group's minimum interval has passed."""
+        interval = self._group_intervals.get(group)
+        last = self._last_success.get(group)
+        if interval is None or last is None:
+            return True
+        return self._clock() - last >= (interval - INTERVAL_SLACK).total_seconds()
 
     async def _fetch(self, group: str) -> tuple[str, Any, GitHubError | None]:
         """Run one group fetcher, returning its value or its error.
