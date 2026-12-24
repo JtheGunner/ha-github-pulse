@@ -81,6 +81,7 @@ class ProfileCoordinator(GitHubPulseCoordinator):
         self._settings = settings
         self._history = history
         self._languages = languages
+        self._imported: tuple[Any, Any] | None = None
         groups: dict[str, GroupFetcher] = {
             GROUP_CURRENT: self._fetch_current,
             GROUP_HISTORY: self._fetch_history,
@@ -110,15 +111,25 @@ class ProfileCoordinator(GitHubPulseCoordinator):
         return data
 
     def _import_statistics(self, data: Mapping[str, Any]) -> None:
+        """Import the monthly series, unless they match the last import.
+
+        The months are frozen values, so comparing them tells whether a
+        refresh brought anything new for the recorder.
+        """
+        history = data.get(GROUP_HISTORY, {})
+        languages = data.get(GROUP_LANGUAGES, {})
+        if self._imported == (history, languages):
+            return
         series = build_series(
             self.config_entry.runtime_data.login,
-            data.get(GROUP_HISTORY, {}),
-            data.get(GROUP_LANGUAGES, {}),
+            history,
+            languages,
             zone=self._settings.contribution_time_zone,
             include_restricted=self._settings.include_restricted,
             by_commits=self._settings.language_weighting == WEIGHTING_COMMITS,
         )
         import_series(self.hass, series)
+        self._imported = (history, languages)
 
     @property
     def settings(self) -> Settings:
