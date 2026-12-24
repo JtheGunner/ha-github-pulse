@@ -92,7 +92,7 @@ async def test_a_large_account_is_fetched_in_batches(
     await hass.async_block_till_done()
 
     assert entry.state is ConfigEntryState.LOADED
-    assert session.snapshots == 12  # 120 repositories in batches of 10
+    assert session.snapshots == 24  # 120 repositories in batches of 5
     registry = er.async_get(hass)
     stars = [e for e in registry.entities.values() if e.unique_id.endswith("_stars")]
     assert len(stars) == 120

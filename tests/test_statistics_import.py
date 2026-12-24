@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any
+from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -20,6 +22,9 @@ from custom_components.github_pulse.const import (
     CONF_TOKEN_TYPE,
     DOMAIN,
 )
+from custom_components.github_pulse.history_store import HistoryStore
+from custom_components.github_pulse.language_store import LanguageStore
+from custom_components.github_pulse.profile_coordinator import GROUP_HISTORY
 from custom_components.github_pulse.statistics_import import (
     build_series,
     import_series,
@@ -193,3 +198,76 @@ async def test_a_missing_recorder_is_skipped_with_a_warning(
     )
 
     assert "recorder is not loaded" in caplog.text
+
+
+def _patch_import(spy: MagicMock) -> Any:
+    return patch(
+        "custom_components.github_pulse.profile_coordinator.import_series", spy
+    )
+
+
+async def test_unchanged_data_is_not_imported_again(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    patch_session: Callable[[FakeSession], None],
+) -> None:
+    spy = MagicMock(wraps=import_series)
+    with _patch_import(spy):
+        entry = await _setup(hass, patch_session, enabled=True)
+        await entry.runtime_data.profile.async_refresh()
+        await entry.runtime_data.profile.async_refresh()
+
+    assert spy.call_count == 1
+
+
+def _refresh_to(months: dict[MonthKey, Any]) -> Any:
+    """Return an ``async_refresh`` replacement that loads the given months."""
+
+    async def refresh(store: Any, *args: Any, **kwargs: Any) -> int:
+        store.months = dict(months)
+        return len(months)
+
+    return refresh
+
+
+async def test_changed_history_is_imported_again(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    patch_session: Callable[[FakeSession], None],
+) -> None:
+    spy = MagicMock(wraps=import_series)
+    with _patch_import(spy):
+        entry = await _setup(hass, patch_session, enabled=True)
+        months = entry.runtime_data.profile.data[GROUP_HISTORY]
+        changed = {**months, max(months): MonthStats(99, 0, 0, 0, 0)}
+        with patch.object(HistoryStore, "async_refresh", _refresh_to(changed)):
+            await entry.runtime_data.profile.async_refresh()
+
+    assert spy.call_count == 2
+
+
+async def test_changed_languages_are_imported_again(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    patch_session: Callable[[FakeSession], None],
+) -> None:
+    spy = MagicMock(wraps=import_series)
+    with _patch_import(spy):
+        entry = await _setup(hass, patch_session, enabled=True)
+        with patch.object(LanguageStore, "async_refresh", _refresh_to(LANGUAGES)):
+            await entry.runtime_data.profile.async_refresh()
+
+    assert spy.call_count == 2
+
+
+async def test_disabled_import_never_runs_on_refresh(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    patch_session: Callable[[FakeSession], None],
+) -> None:
+    spy = MagicMock(wraps=import_series)
+    with _patch_import(spy):
+        entry = await _setup(hass, patch_session, enabled=False)
+        await entry.runtime_data.profile.async_refresh()
+
+    spy.assert_not_called()

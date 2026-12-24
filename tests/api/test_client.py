@@ -102,6 +102,80 @@ async def test_etag_cache_is_keyed_by_query_parameters() -> None:
     assert "If-None-Match" not in session.requests[1].headers
 
 
+async def test_etag_cache_drops_the_least_recently_used_entry_when_full() -> None:
+    client, session = _client(
+        FakeResponse(200, [1], {"ETag": "a"}),
+        FakeResponse(200, [2], {"ETag": "b"}),
+        FakeResponse(304, None, {"ETag": "a"}),
+        FakeResponse(200, [3], {"ETag": "c"}),
+        FakeResponse(304, None, {"ETag": "a"}),
+        FakeResponse(200, [2], {"ETag": "b"}),
+        max_cache_entries=2,
+    )
+
+    await client.rest_get("/a")
+    await client.rest_get("/b")
+    await client.rest_get("/a")  # "/a" is now the most recently used entry
+    await client.rest_get("/c")  # the cache is full: "/b" is dropped
+    revalidated = await client.rest_get("/a")
+    await client.rest_get("/b")
+
+    assert session.requests[4].headers["If-None-Match"] == "a"
+    assert revalidated.from_cache
+    assert revalidated.data == [1]
+    assert "If-None-Match" not in session.requests[5].headers
+
+
+async def test_etag_cache_never_holds_more_than_its_limit() -> None:
+    responses = [FakeResponse(200, [i], {"ETag": f"e{i}"}) for i in range(5)]
+    responses.append(FakeResponse(200, [0], {"ETag": "e0"}))
+    client, session = _client(*responses, max_cache_entries=3)
+
+    for i in range(5):
+        await client.rest_get(f"/r{i}")
+    await client.rest_get("/r0")
+
+    assert client.cached_entries == 3
+    assert "If-None-Match" not in session.requests[5].headers
+
+
+async def test_without_transient_retries_a_bad_gateway_raises_at_once() -> None:
+    sleeper = Sleeper()
+    client, session = _client(
+        FakeResponse(502, {"message": "Bad Gateway"}), sleep=sleeper
+    )
+
+    with pytest.raises(GitHubError) as caught:
+        await client.graphql("query{viewer{login}}", retry_transient=False)
+
+    assert caught.value.status == 502
+    assert len(session.requests) == 1
+    assert sleeper.delays == []
+
+
+async def test_without_transient_retries_a_transport_error_raises_at_once() -> None:
+    client, session = _client(transport_failure())
+
+    with pytest.raises(GitHubTransportError):
+        await client.graphql("query{viewer{login}}", retry_transient=False)
+
+    assert len(session.requests) == 1
+
+
+async def test_without_transient_retries_retry_after_is_still_honoured() -> None:
+    sleeper = Sleeper()
+    client, session = _client(
+        FakeResponse(403, {"message": "secondary"}, {"Retry-After": "5"}),
+        FakeResponse(200, {"data": {"viewer": {"login": "octocat"}}}),
+        sleep=sleeper,
+    )
+
+    result = await client.graphql("query{viewer{login}}", retry_transient=False)
+
+    assert result.data == {"viewer": {"login": "octocat"}}
+    assert len(session.requests) == 2
+
+
 @pytest.mark.parametrize(
     ("response", "expected"),
     [

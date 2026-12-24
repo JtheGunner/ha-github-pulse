@@ -15,8 +15,10 @@ from custom_components.github_pulse.api import (
     GitHubClient,
     GitHubError,
     GitHubForbiddenError,
+    GitHubGraphQLError,
     GitHubNotFoundError,
     GitHubRateLimitError,
+    GitHubTransportError,
     GraphQLResult,
 )
 from custom_components.github_pulse.api.query_validation import parse_query
@@ -93,7 +95,9 @@ SEARCH = {"p": {"issueCount": 6}, "i": {"issueCount": 9}}
 
 
 def _client(**by_alias: dict[str, Any] | None) -> Any:
-    async def graphql(query: str, variables: Any = None) -> GraphQLResult:
+    async def graphql(
+        query: str, variables: Any = None, *, retry_transient: bool = True
+    ) -> GraphQLResult:
         aliases = re.findall(r"(r\d+): repository", query)
         data = {a: by_alias.get(a, RAW) for a in aliases}
         for alias in re.findall(r"([pi]\d+): search", query):
@@ -131,18 +135,18 @@ async def test_snapshot_reads_counts_ci_state_and_release_downloads() -> None:
     assert snapshot.latest_release.downloads == 15
 
 
-async def test_adding_a_repository_does_not_add_a_request() -> None:
-    one, ten = _client(), _client()
+async def test_adding_a_repository_within_a_batch_does_not_add_a_request() -> None:
+    one, full = _client(), _client()
 
     await fetch_snapshots(one, ["a/r0"], today=TODAY, zone=ZONE)
-    names = [f"a/r{i}" for i in range(10)]
-    await fetch_snapshots(ten, names, today=TODAY, zone=ZONE)
+    names = [f"a/r{i}" for i in range(BATCH_SIZE)]
+    await fetch_snapshots(full, names, today=TODAY, zone=ZONE)
 
-    assert one.graphql.await_count == ten.graphql.await_count == 1
+    assert one.graphql.await_count == full.graphql.await_count == 1
 
 
-def test_batches_stay_small_enough_for_a_fast_first_refresh() -> None:
-    assert BATCH_SIZE <= 10
+def test_batches_stay_small_enough_to_avoid_server_timeouts() -> None:
+    assert BATCH_SIZE <= 5
 
 
 async def test_very_long_lists_are_split_into_batches() -> None:
@@ -161,7 +165,9 @@ def _client_failing_batch(error: GitHubError, failing_call: int) -> Any:
     answer = inner.graphql.side_effect
     calls = 0
 
-    async def graphql(query: str, variables: Any = None) -> GraphQLResult:
+    async def graphql(
+        query: str, variables: Any = None, *, retry_transient: bool = True
+    ) -> GraphQLResult:
         nonlocal calls
         calls += 1
         if calls == failing_call:
@@ -203,6 +209,118 @@ async def test_every_batch_failing_raises_the_first_error() -> None:
 
     with pytest.raises(GitHubError, match="bad gateway"):
         await fetch_snapshots(client, _names(), today=TODAY, zone=ZONE)
+
+
+def _client_failing_for(
+    error: GitHubError, *, bad: str | None = None, max_size: int = 0
+) -> tuple[Any, list[tuple[list[str], bool]]]:
+    """Answer like ``_client`` but raise ``error`` for some batches.
+
+    A batch fails when it holds the repository ``bad`` or more than
+    ``max_size`` repositories. Every call is recorded as its repository names
+    and its ``retry_transient`` flag.
+    """
+    inner = _client()
+    answer = inner.graphql.side_effect
+    calls: list[tuple[list[str], bool]] = []
+
+    async def graphql(
+        query: str, variables: Any = None, *, retry_transient: bool = True
+    ) -> GraphQLResult:
+        names = [
+            f"{variables[f'o{i}']}/{variables[f'n{i}']}"
+            for i in range(len(re.findall(r"r\d+: repository", query)))
+        ]
+        calls.append((names, retry_transient))
+        if bad in names or len(names) > max_size > 0:
+            raise error
+        return await answer(query, variables)
+
+    inner.graphql.side_effect = graphql
+    return inner, calls
+
+
+def _batch() -> list[str]:
+    return [f"a/r{i}" for i in range(BATCH_SIZE)]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [GitHubError("bad gateway", status=502), GitHubTransportError("timed out")],
+)
+async def test_a_batch_that_times_out_is_halved_and_retried(
+    error: GitHubError,
+) -> None:
+    client, calls = _client_failing_for(error, max_size=2)
+
+    result = await fetch_snapshots(client, _batch(), today=TODAY, zone=ZONE)
+
+    assert all(result[name] is not None for name in _batch())
+    assert len(calls[0][0]) == BATCH_SIZE
+    answered = [name for names, _ in calls if len(names) <= 2 for name in names]
+    assert sorted(answered) == sorted(_batch())
+
+
+async def test_a_batch_of_several_repositories_is_not_resent_unchanged() -> None:
+    client, calls = _client_failing_for(GitHubError("bad gateway", status=502))
+
+    await fetch_snapshots(client, _batch(), today=TODAY, zone=ZONE)
+
+    assert calls[0] == (_batch(), False)
+
+
+async def test_halving_isolates_the_one_repository_that_keeps_failing() -> None:
+    first = await fetch_snapshots(_client(), _batch(), today=TODAY, zone=ZONE)
+    client, calls = _client_failing_for(
+        GitHubError("bad gateway", status=502), bad="a/r3"
+    )
+
+    result = await fetch_snapshots(
+        client, _batch(), today=TODAY, zone=ZONE, previous=first
+    )
+
+    assert result["a/r3"] is first["a/r3"]
+    assert all(result[name] is not None for name in _batch())
+    assert (["a/r3"], True) in calls
+    assert sum(1 for names, _ in calls if names == ["a/r3"]) == 1
+
+
+async def test_a_non_transient_error_does_not_split_the_batch() -> None:
+    client, calls = _client_failing_for(
+        GitHubGraphQLError("bad query", errors=[]), max_size=1
+    )
+
+    result = await fetch_snapshots(
+        client, [*_batch(), "a/extra"], today=TODAY, zone=ZONE
+    )
+
+    assert len(calls) == 2
+    assert all(result[name] is None for name in _batch())
+    assert result["a/extra"] is not None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [GitHubAuthError("bad credentials"), GitHubRateLimitError("limit")],
+)
+async def test_auth_and_rate_limit_errors_abort_a_halved_batch(
+    error: GitHubError,
+) -> None:
+    client, _ = _client_failing_for(GitHubError("bad gateway", status=502), max_size=2)
+    answer = client.graphql.side_effect
+
+    async def graphql(
+        query: str, variables: Any = None, *, retry_transient: bool = True
+    ) -> GraphQLResult:
+        if retry_transient:
+            raise error
+        return await answer(query, variables, retry_transient=retry_transient)
+
+    client.graphql.side_effect = graphql
+    names = [f"a/r{i}" for i in range(3)]
+
+    with pytest.raises(type(error)):
+        await fetch_snapshots(client, names, today=TODAY, zone=ZONE)
 
 
 @pytest.mark.parametrize(
