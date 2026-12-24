@@ -10,9 +10,14 @@ from homeassistant.util import dt as dt_util
 
 from .actions_fetch import fetch_runs
 from .analytics.actions import WorkflowRun
-from .api import GitHubForbiddenError, GitHubNotFoundError
+from .api import (
+    GitHubError,
+    GitHubForbiddenError,
+    GitHubNotFoundError,
+    GitHubTransportError,
+)
 from .const import CONF_ACTIONS, CONF_REPOSITORY, SUBENTRY_REPOSITORY
-from .coordinator import GitHubPulseCoordinator, GroupFetcher
+from .coordinator import HTTP_SERVER_ERROR, GitHubPulseCoordinator, GroupFetcher
 from .models import GitHubPulseConfigEntry
 
 GROUP_RUNS = "runs"
@@ -55,11 +60,33 @@ class ActionsCoordinator(GitHubPulseCoordinator):
         )
 
     async def _fetch_runs(self) -> dict[str, list[WorkflowRun] | None]:
+        """Fetch the runs of every repository.
+
+        A repository that fails transiently keeps its previous runs; the group
+        only fails when every repository failed that way. Authentication and
+        rate-limit errors abort the group.
+        """
         now = dt_util.utcnow()
+        previous = (self.data or {}).get(GROUP_RUNS, {})
         result: dict[str, list[WorkflowRun] | None] = {}
+        failures: list[GitHubError] = []
         for full_name in self.repositories:
             try:
                 result[full_name] = await fetch_runs(self.client, full_name, now)
             except GitHubForbiddenError, GitHubNotFoundError:
                 result[full_name] = None
+            except GitHubError as err:
+                if not _is_transient(err):
+                    raise
+                failures.append(err)
+                result[full_name] = previous.get(full_name)
+        if failures and len(failures) == len(self.repositories):
+            raise failures[0]
         return result
+
+
+def _is_transient(error: GitHubError) -> bool:
+    """Return whether an error is a network failure or a GitHub server error."""
+    return isinstance(error, GitHubTransportError) or (
+        error.status is not None and error.status >= HTTP_SERVER_ERROR
+    )

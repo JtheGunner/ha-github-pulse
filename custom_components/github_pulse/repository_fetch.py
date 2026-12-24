@@ -20,6 +20,7 @@ from .api import (
     GitHubClient,
     GitHubError,
     GitHubForbiddenError,
+    GitHubNotFoundError,
     GitHubRateLimitError,
 )
 from .const import LOGGER
@@ -297,11 +298,18 @@ async def fetch_snapshots(
     return result
 
 
-async def fetch_total_downloads(client: GitHubClient, full_name: str) -> int:
-    """Sum the download counts of every release asset (REST, ETag cached)."""
-    releases = await client.rest_get_pages(
-        f"/repos/{full_name}/releases", {"per_page": "100"}
-    )
+async def fetch_total_downloads(client: GitHubClient, full_name: str) -> int | None:
+    """Sum the download counts of every release asset (REST, ETag cached).
+
+    ``None`` when the token cannot read the repository, so one renamed or
+    removed repository does not fail the downloads of all others.
+    """
+    try:
+        releases = await client.rest_get_pages(
+            f"/repos/{full_name}/releases", {"per_page": "100"}
+        )
+    except GitHubForbiddenError, GitHubNotFoundError:
+        return None
     return sum(
         asset["download_count"]
         for release in releases
