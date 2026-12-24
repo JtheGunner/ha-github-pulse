@@ -29,6 +29,7 @@ from .errors import (
     GitHubTransportError,
 )
 from .rate_budget import RateBudget
+from .request_stats import RequestStats
 
 MAX_RETRIES = 3
 MAX_RETRY_AFTER = 60.0
@@ -100,6 +101,7 @@ class GitHubClient:
             "User-Agent": USER_AGENT,
         }
         self.budget = budget or RateBudget()
+        self.stats = RequestStats()
         self._sleep = sleep
         self._max_retries = max_retries
         self._etag_cache: dict[str, tuple[str, Any, Mapping[str, str]]] = {}
@@ -205,20 +207,30 @@ class GitHubClient:
     ) -> _RawResponse:
         """Perform one HTTP exchange and read the body."""
         try:
-            async with (
-                asyncio.timeout(REQUEST_TIMEOUT),
-                self._session.request(
-                    method, url, headers=headers, params=params, json=json_body
-                ) as response,
-            ):
-                content = await response.read()
-                return _RawResponse(
-                    response.status, response.headers, _parse_body(content)
-                )
+            with self.stats.track():
+                return await self._exchange(method, url, headers, params, json_body)
         except (ClientError, TimeoutError) as err:
             raise GitHubTransportError(
                 f"Error communicating with GitHub: {err}"
             ) from err
+
+    async def _exchange(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        params: Mapping[str, str] | None,
+        json_body: Any,
+    ) -> _RawResponse:
+        """Send the request and read the body, with the per-request timeout."""
+        async with (
+            asyncio.timeout(REQUEST_TIMEOUT),
+            self._session.request(
+                method, url, headers=headers, params=params, json=json_body
+            ) as response,
+        ):
+            content = await response.read()
+            return _RawResponse(response.status, response.headers, _parse_body(content))
 
 
 def _cache_key(url: str, params: Mapping[str, str] | None) -> str:
