@@ -128,7 +128,7 @@ History is never announced: on a fresh install the current state is only remembe
 History depth (1 to 10 years, default 3), refresh intervals, contribution time zone, whether to include restricted contributions, language weighting, and an opt-in import of the monthly history into long-term
 statistics.
 
-Whatever the refresh interval, repository traffic is fetched at most once an hour and total release downloads once every six hours. Traffic, downloads, Actions runs and the first fill of the monthly history load in the background right after Home Assistant starts, so their sensors are unavailable for a short moment.
+Whatever the refresh interval, repository traffic is fetched at most once an hour and total release downloads once every six hours. Setup waits only for the current periods, the contribution calendar, the follower and following counts and custom queries. Everything else (repository values, traffic, downloads, Actions runs, the review and rhythm sensors and the first fill of the monthly history) loads in the background right after Home Assistant starts, so those sensors are unavailable for a short moment. Without the Profile module, the repository values are part of setup.
 
 > [!TIP]
 > Charts for commits and language shares need no custom card: see the [dashboard example](docs/dashboard-example.md).
