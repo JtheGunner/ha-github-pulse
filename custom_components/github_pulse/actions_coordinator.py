@@ -35,7 +35,10 @@ def actions_repositories(entry: GitHubPulseConfigEntry) -> list[str]:
 
 
 class ActionsCoordinator(GitHubPulseCoordinator):
-    """Refresh workflow runs; a repository the token cannot read becomes ``None``."""
+    """Refresh workflow runs; a repository the token cannot read becomes ``None``.
+
+    The runs cost one request per repository, so they load after setup.
+    """
 
     def __init__(
         self,
@@ -58,6 +61,7 @@ class ActionsCoordinator(GitHubPulseCoordinator):
             active_groups=active_groups,
             rate_resource="core",
             kind="actions",
+            background_groups=(GROUP_RUNS,),
         )
 
     async def _fetch_runs(self) -> dict[str, list[WorkflowRun] | None]:

@@ -133,7 +133,7 @@ async def test_setup_with_many_repositories_baseline(
     entry.add_to_hass(hass)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     stats = entry.runtime_data.client.stats
     assert stats.per_group == BASE_GROUPS
@@ -154,7 +154,7 @@ async def test_setup_with_every_repository_group_baseline(
         return_value=REPOSITORY_GROUPS,
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
+        await hass.async_block_till_done(wait_background_tasks=True)
 
     stats = entry.runtime_data.client.stats
     assert stats.per_group == {
@@ -169,17 +169,25 @@ async def test_setup_with_every_repository_group_baseline(
 class _FailingActionsSession(_RoutingSession):
     """Answer like ``_RoutingSession`` but reject the Actions listings."""
 
-    def __init__(self, actions: FakeResponse, overview: FakeResponse | None = None):
+    def __init__(
+        self,
+        actions: FakeResponse,
+        overview: FakeResponse | None = None,
+        calendar: FakeResponse | None = None,
+    ):
         super().__init__()
         self._actions = actions
         self._overview = overview
+        self._calendar = calendar
 
     def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
         if url.endswith("/actions/runs"):
             return self._actions
-        payload = kwargs.get("json")
-        if self._overview and payload and "repository(owner" in payload["query"]:
+        query = (kwargs.get("json") or {}).get("query", "")
+        if self._overview and "repository(owner" in query:
             return self._overview
+        if self._calendar and "contributionCalendar" in query:
+            return self._calendar
         return super().request(method, url, **kwargs)
 
 
@@ -190,7 +198,7 @@ def _reauth_started(hass: HomeAssistant) -> bool:
     )
 
 
-async def test_auth_failure_during_parallel_setup_starts_reauth(
+async def test_auth_failure_in_a_background_group_starts_reauth(
     hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
 ) -> None:
     patch_session(
@@ -199,10 +207,10 @@ async def test_auth_failure_during_parallel_setup_starts_reauth(
     entry = _entry(3)
     entry.add_to_hass(hass)
 
-    assert not await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
 
-    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert entry.state is ConfigEntryState.LOADED
     assert _reauth_started(hass)
 
 
@@ -211,8 +219,9 @@ async def test_auth_failure_wins_over_an_unavailable_coordinator(
 ) -> None:
     patch_session(
         _FailingActionsSession(
-            FakeResponse(401, {"message": "Bad credentials"}),
+            FakeResponse(200, {"workflow_runs": []}),
             overview=FakeResponse(200, {"errors": [{"type": "SOMETHING"}]}),
+            calendar=FakeResponse(401, {"message": "Bad credentials"}),
         )
     )
     entry = _entry(3)
@@ -223,6 +232,85 @@ async def test_auth_failure_wins_over_an_unavailable_coordinator(
 
     assert entry.state is ConfigEntryState.SETUP_ERROR
     assert _reauth_started(hass)
+
+
+async def test_a_failing_actions_listing_keeps_the_entry_loaded(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    patch_session(
+        _FailingActionsSession(FakeResponse(422, {"message": "Unprocessable"}))
+    )
+    entry = _entry(3)
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert "runs" in entry.runtime_data.actions.errors
+    assert entry.runtime_data.profile.last_update_success
+
+
+class _GatedRoutingSession(_RoutingSession):
+    """Answer like ``_RoutingSession`` but hold every background endpoint."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate = asyncio.Event()
+
+    def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+        response = super().request(method, url, **kwargs)
+        query = (kwargs.get("json") or {}).get("query", "")
+        background = (
+            url.endswith(("/actions/runs", "/releases"))
+            or "/traffic/" in url
+            or "commitContributionsByRepository" in query
+            or re.search(r"m\d{6}:", query) is not None
+        )
+        if not background:
+            return response
+        return _GatedResponse(response.body, self.gate)
+
+
+class _GatedResponse(FakeResponse):
+    """A response that waits until the test opens its gate."""
+
+    def __init__(self, body: Any, gate: asyncio.Event) -> None:
+        super().__init__(body=body)
+        self._gate = gate
+
+    async def __aenter__(self) -> FakeResponse:
+        await self._gate.wait()
+        return await super().__aenter__()
+
+
+async def test_setup_does_not_wait_for_background_groups(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    session = _GatedRoutingSession()
+    patch_session(session)
+    entry = _entry(3)
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.github_pulse._repository_groups",
+        return_value=REPOSITORY_GROUPS,
+    ):
+        async with asyncio.timeout(5):
+            assert await hass.config_entries.async_setup(entry.entry_id)
+
+        assert entry.state is ConfigEntryState.LOADED
+        data = entry.runtime_data
+        assert set(data.profile.data) == {"calendar", "current"}
+        assert set(data.repositories.data) == {"overview"}
+        assert data.actions.data == {}
+
+        session.gate.set()
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert {"history", "languages"} <= set(data.profile.data)
+    assert set(data.repositories.data) == {"overview", "traffic", "downloads"}
+    assert set(data.actions.data) == {"runs"}
 
 
 async def test_unavailable_coordinator_retries_setup_later(

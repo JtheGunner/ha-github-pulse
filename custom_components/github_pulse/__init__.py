@@ -105,6 +105,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GitHubPulseConfigEntry) 
     await _async_first_refreshes(data)
     await _async_setup_events(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    _start_background_loads(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_reload_on_change(entry)))
     stats = entry.runtime_data.client.stats
     LOGGER.debug(
@@ -120,8 +121,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: GitHubPulseConfigEntry) 
 async def _async_first_refreshes(data: GitHubPulseData) -> None:
     """Run the first refresh of every coordinator at the same time.
 
-    A failing account coordinator fails the setup, as it did when they ran one
-    after the other. An authentication failure wins over any other error, so
+    The first refresh leaves out each coordinator's background groups, so
+    setup only waits for cheap data. A failing account coordinator fails the
+    setup. An authentication failure wins over any other error, so
     reauthentication starts even when another coordinator is also unavailable.
     A custom query never fails the setup.
     """
@@ -142,6 +144,23 @@ async def _async_first_refreshes(data: GitHubPulseData) -> None:
             raise error
     if errors:
         raise errors[0]
+
+
+def _start_background_loads(hass: HomeAssistant, entry: GitHubPulseConfigEntry) -> None:
+    """Load the groups the first refresh left out, without holding up setup.
+
+    A failure there never fails the entry: the group stays unavailable and is
+    retried on the next refresh.
+    """
+    data = entry.runtime_data
+    for coordinator in (data.profile, data.repositories, data.actions):
+        if coordinator is None or not coordinator.has_background_groups:
+            continue
+        entry.async_create_background_task(
+            hass,
+            coordinator.async_load_background_groups(),
+            name=f"github_pulse {coordinator.kind} background load",
+        )
 
 
 def _release_account_device(hass: HomeAssistant, entry: GitHubPulseConfigEntry) -> None:
