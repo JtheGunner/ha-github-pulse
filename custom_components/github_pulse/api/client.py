@@ -1,8 +1,8 @@
 """Asynchronous GitHub REST and GraphQL client.
 
 The client has no Home Assistant imports so it can be tested in isolation. It
-caches REST responses by ETag (a ``304 Not Modified`` costs no rate limit),
-retries transient failures with a bounded backoff and keeps a shared
+caches REST responses by ETag (a ``304 Not Modified`` costs no rate limit) in
+a bounded least-recently-used cache, retries transient failures with a bounded backoff and keeps a shared
 :class:`RateBudget` up to date.
 """
 
@@ -12,6 +12,7 @@ import asyncio
 import json
 import re
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -34,6 +35,7 @@ from .request_stats import RequestStats
 
 MAX_RETRIES = 3
 MAX_CONCURRENT_REQUESTS = 8
+MAX_CACHE_ENTRIES = 512
 MAX_RETRY_AFTER = 60.0
 MAX_BACKOFF = 8.0
 RETRY_STATUSES = frozenset(
@@ -96,11 +98,15 @@ class GitHubClient:
         clock: Clock = time.monotonic,
         max_retries: int = MAX_RETRIES,
         max_concurrent: int = MAX_CONCURRENT_REQUESTS,
+        max_cache_entries: int = MAX_CACHE_ENTRIES,
     ) -> None:
         """Create a client around a shared session and an access token.
 
         At most ``max_concurrent`` requests are open at once, well below the
         100 concurrent requests GitHub allows before secondary rate limits.
+        The ETag cache keeps the ``max_cache_entries`` most recently used
+        responses, so keys that change over time (a date in a query) cannot
+        make it grow without end.
         """
         self._session = session
         self._headers = {
@@ -116,7 +122,15 @@ class GitHubClient:
         self._max_retries = max_retries
         self._slots = asyncio.Semaphore(max_concurrent)
         self._paused_until = 0.0
-        self._etag_cache: dict[str, tuple[str, Any, Mapping[str, str]]] = {}
+        self._max_cache_entries = max_cache_entries
+        self._etag_cache: OrderedDict[str, tuple[str, Any, Mapping[str, str]]] = (
+            OrderedDict()
+        )
+
+    @property
+    def cached_entries(self) -> int:
+        """Return how many responses the ETag cache holds."""
+        return len(self._etag_cache)
 
     async def rest_get(
         self, path: str, params: Mapping[str, str] | None = None
@@ -131,10 +145,18 @@ class GitHubClient:
 
         raw = await self._request("GET", url, headers=headers, params=params)
         if raw.status == HTTPStatus.NOT_MODIFIED and cached:
+            self._remember(cache_key, cached)
             return RestResponse(cached[1], cached[2], from_cache=True)
         if etag := raw.headers.get("ETag"):
-            self._etag_cache[cache_key] = (etag, raw.body, raw.headers)
+            self._remember(cache_key, (etag, raw.body, raw.headers))
         return RestResponse(raw.body, raw.headers)
+
+    def _remember(self, key: str, entry: tuple[str, Any, Mapping[str, str]]) -> None:
+        """Store an entry as the most recently used; drop the oldest when full."""
+        self._etag_cache[key] = entry
+        self._etag_cache.move_to_end(key)
+        while len(self._etag_cache) > self._max_cache_entries:
+            self._etag_cache.popitem(last=False)
 
     async def rest_get_pages(
         self,
@@ -155,18 +177,30 @@ class GitHubClient:
         return items
 
     async def graphql(
-        self, query: str, variables: Mapping[str, Any] | None = None
+        self,
+        query: str,
+        variables: Mapping[str, Any] | None = None,
+        *,
+        retry_transient: bool = True,
     ) -> GraphQLResult:
         """Run a GraphQL query.
 
         Raises a typed error when the response carries no data. When data and
         errors arrive together (for example a field the token cannot see), the
         errors are returned next to the data.
+
+        With ``retry_transient=False`` a network error or a 502/503/504 is
+        raised at once instead of being retried, for callers that react by
+        sending a smaller query. A ``Retry-After`` is still honoured.
         """
         headers = {**self._headers, "Content-Type": "application/json"}
         payload = {"query": query, "variables": dict(variables or {})}
         raw = await self._request(
-            "POST", GRAPHQL_URL, headers=headers, json_body=payload
+            "POST",
+            GRAPHQL_URL,
+            headers=headers,
+            json_body=payload,
+            retry_transient=retry_transient,
         )
         body = raw.body if isinstance(raw.body, dict) else {}
         errors: list[dict[str, Any]] = body.get("errors") or []
@@ -185,24 +219,27 @@ class GitHubClient:
         headers: Mapping[str, str],
         params: Mapping[str, str] | None = None,
         json_body: Any = None,
+        retry_transient: bool = True,
     ) -> _RawResponse:
         """Send a request, retrying transient failures, and map errors.
 
         A ``Retry-After`` pauses every request of this client, not only the one
-        that received it.
+        that received it. ``retry_transient=False`` raises network errors and
+        502/503/504 responses on the first attempt.
         """
         for attempt in range(self._max_retries + 1):
             last_attempt = attempt == self._max_retries
+            give_up = last_attempt or not retry_transient
             try:
                 raw = await self._send(method, url, headers, params, json_body)
             except GitHubTransportError:
-                if last_attempt:
+                if give_up:
                     raise
                 await self._sleep(_backoff(attempt))
                 continue
 
             self.budget.update_from_headers(raw.headers)
-            if raw.status in RETRY_STATUSES and not last_attempt:
+            if raw.status in RETRY_STATUSES and not give_up:
                 await self._sleep(_backoff(attempt))
                 continue
             delay = _retry_after(raw)
