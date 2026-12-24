@@ -165,7 +165,7 @@ async def test_one_forbidden_repository_keeps_the_others(
     coordinator.client = client
 
     await coordinator.async_refresh()
-    await coordinator.async_load_background_groups()
+    await coordinator.async_load_background_groups(heavy=True)
 
     traffic = coordinator.data[GROUP_TRAFFIC]
     assert traffic["b/two"] is None

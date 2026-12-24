@@ -604,6 +604,7 @@ def _scheduled(
     clock: _Clock,
     intervals: dict[str, timedelta] | None = None,
     background: set[str] | None = None,
+    heavy: set[str] | None = None,
 ) -> GitHubPulseCoordinator:
     return GitHubPulseCoordinator(
         hass,
@@ -615,6 +616,7 @@ def _scheduled(
         active_groups=set(groups),
         group_intervals=intervals or {},
         background_groups=background or set(),
+        heavy_groups=heavy or set(),
         clock=clock,
     )
 
@@ -690,7 +692,7 @@ async def test_groups_left_out_of_a_refresh_keep_their_error_and_issue(
     )
     await coordinator.async_refresh()
 
-    await coordinator.async_load_background_groups()
+    await coordinator.async_load_background_groups(heavy=False)
 
     assert limited.calls == 1
     assert "limit" in coordinator.errors["limited"]
@@ -738,10 +740,50 @@ async def test_loading_background_groups_fetches_only_them(
     )
     await coordinator.async_refresh()
 
-    await coordinator.async_load_background_groups()
+    await coordinator.async_load_background_groups(heavy=False)
 
     assert coordinator.data == {"fast": "v1", "rare": "v1"}
     assert (fast.calls, rare.calls) == (1, 1)
+
+
+async def test_heavy_background_groups_load_separately(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    entry = await _entry(hass, patch_session)
+    light, heavy = _Counter(), _Counter()
+    coordinator = _scheduled(
+        hass,
+        entry,
+        {"light": light, "heavy": heavy},
+        clock=_Clock(),
+        background={"light", "heavy"},
+        heavy={"heavy"},
+    )
+    await coordinator.async_refresh()
+
+    await coordinator.async_load_background_groups(heavy=False)
+    assert coordinator.data == {"light": "v1"}
+
+    await coordinator.async_load_background_groups(heavy=True)
+    assert coordinator.data == {"light": "v1", "heavy": "v1"}
+    assert (light.calls, heavy.calls) == (1, 1)
+
+
+async def test_loading_no_background_groups_does_not_refresh(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    entry = await _entry(hass, patch_session)
+    coordinator = _scheduled(
+        hass, entry, {"rare": _Counter()}, clock=_Clock(), background={"rare"}
+    )
+    await coordinator.async_refresh()
+    updates: list[None] = []
+    unsubscribe = coordinator.async_add_listener(lambda: updates.append(None))
+
+    await coordinator.async_load_background_groups(heavy=True)
+
+    unsubscribe()
+    assert updates == []
 
 
 async def test_background_groups_join_later_regular_refreshes(
@@ -770,7 +812,7 @@ async def test_a_failing_background_load_keeps_the_coordinator_available(
     )
     await coordinator.async_refresh()
 
-    await coordinator.async_load_background_groups()
+    await coordinator.async_load_background_groups(heavy=False)
 
     assert coordinator.last_update_success
     assert coordinator.data == {"fast": "v1"}

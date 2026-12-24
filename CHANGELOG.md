@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- After a start, traffic, release downloads and Actions runs load only once the other background data is in, so the search, rhythm, work-in-progress and repository sensors no longer wait behind them.
+
 ## [1.9.1] - 2026-12-24
 
 ### Changed

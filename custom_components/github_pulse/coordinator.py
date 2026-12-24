@@ -67,6 +67,8 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     * Groups in ``background_groups`` are left out of the first refresh, so
       setup only waits for cheap data. :meth:`async_load_background_groups`
       fetches them afterwards; its failure never fails the coordinator.
+    * Background groups also in ``heavy_groups`` send many requests. They load
+      separately, so the light ones need not queue behind them.
     * An authentication error starts reauthentication.
     * A rate-limit or permission error raises a repair issue at once, an outage
       (network error or GitHub 5xx) after ``OUTAGE_STREAK`` failed refreshes in
@@ -91,6 +93,7 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         group_timeout: float = GROUP_TIMEOUT,
         group_intervals: Mapping[str, timedelta] | None = None,
         background_groups: Collection[str] = (),
+        heavy_groups: Collection[str] = (),
         clock: Clock = time.monotonic,
     ) -> None:
         """Create the coordinator for the given groups.
@@ -117,10 +120,11 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._group_timeout = group_timeout
         self._group_intervals = dict(group_intervals or {})
         self._background = frozenset(background_groups) & self._active
+        self._heavy = frozenset(heavy_groups) & self._background
         self._clock = clock
         self._last_success: dict[str, float] = {}
         self._first_refresh_done = False
-        self._background_only = False
+        self._background_load: frozenset[str] | None = None
 
     @property
     def active_groups(self) -> frozenset[str]:
@@ -132,17 +136,20 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Return whether some active groups wait for a load after setup."""
         return bool(self._background)
 
-    async def async_load_background_groups(self) -> None:
-        """Fetch only the background groups, as a refresh that cannot fail.
+    async def async_load_background_groups(self, *, heavy: bool) -> None:
+        """Fetch only the heavy or light background groups; this cannot fail.
 
         A failing group keeps the coordinator available: its error is kept in
         :attr:`errors` and its entities stay unavailable until it loads.
         """
-        self._background_only = True
+        groups = self._heavy if heavy else self._background - self._heavy
+        if not groups:
+            return
+        self._background_load = groups
         try:
             await self.async_refresh()
         finally:
-            self._background_only = False
+            self._background_load = None
 
     def _initial_data(self) -> dict[str, Any]:
         """Return values that are ready before the first fetch (none by default)."""
@@ -170,7 +177,7 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._sync_repair_issues(successes, failures)
         self._adapt_interval()
 
-        if failures and not successes and not self._background_only:
+        if failures and not successes and self._background_load is None:
             first = next(iter(failures.values()))
             raise UpdateFailed(f"Error communicating with GitHub: {first}") from first
         base = self.data or {}
@@ -180,8 +187,8 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _due_groups(self, *, first_refresh: bool) -> list[str]:
         """Return the groups this refresh fetches, in a stable order."""
-        if self._background_only:
-            candidates = self._background
+        if self._background_load is not None:
+            candidates = self._background_load
         elif first_refresh:
             candidates = self._active - self._background
         else:

@@ -62,6 +62,7 @@ class ActionsCoordinator(GitHubPulseCoordinator):
             rate_resource="core",
             kind="actions",
             background_groups=(GROUP_RUNS,),
+            heavy_groups=(GROUP_RUNS,),
         )
 
     async def _fetch_runs(self) -> dict[str, list[WorkflowRun] | None]:

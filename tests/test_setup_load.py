@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import patch
@@ -113,7 +113,9 @@ def _repository(index: int) -> ConfigSubentryData:
     )
 
 
-def _entry(count: int) -> MockConfigEntry:
+def _entry(
+    count: int, modules: Sequence[str] = ("profile", "repositories")
+) -> MockConfigEntry:
     return MockConfigEntry(
         domain=DOMAIN,
         unique_id="octocat",
@@ -121,7 +123,7 @@ def _entry(count: int) -> MockConfigEntry:
             CONF_ACCESS_TOKEN: "token",
             CONF_OWNER: "octocat",
             CONF_TOKEN_TYPE: "classic",
-            CONF_MODULES: ["profile", "repositories"],
+            CONF_MODULES: list(modules),
         },
         subentries_data=[_repository(index) for index in range(count)],
     )
@@ -314,6 +316,109 @@ async def test_setup_does_not_wait_for_background_groups(
         await hass.async_block_till_done(wait_background_tasks=True)
 
     assert {"history", "languages", "search", "rhythm", "wip"} <= set(data.profile.data)
+    assert set(data.repositories.data) == {"overview", "traffic", "downloads"}
+    assert set(data.actions.data) == {"runs"}
+
+
+HEAVY_GROUPS = frozenset(
+    {"repositories.traffic", "repositories.downloads", "actions.runs"}
+)
+LIGHT_GROUPS = ("profile.search", "profile.rhythm", "profile.wip")
+
+
+class _LightGroupSession(_RoutingSession):
+    """Hold or reject the requests of one group and record who sent requests."""
+
+    def __init__(self, group: str, *, reject: bool = False) -> None:
+        super().__init__()
+        self.requested: set[str | None] = set()
+        self.gate = asyncio.Event()
+        self._group = group
+        self._reject = reject
+
+    def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+        response = super().request(method, url, **kwargs)
+        self.requested.add(current_group.get())
+        if current_group.get() != self._group:
+            return response
+        if self._reject:
+            return FakeResponse(422, {"message": "Unprocessable"})
+        return _GatedResponse(response.body, self.gate)
+
+
+@pytest.fixture
+def _every_group() -> Iterator[None]:
+    """Fetch every group, as if all sensors were enabled."""
+    with (
+        patch(
+            "custom_components.github_pulse._repository_groups",
+            return_value=REPOSITORY_GROUPS,
+        ),
+        patch(
+            "custom_components.github_pulse._profile_groups",
+            return_value=PROFILE_GROUPS,
+        ),
+    ):
+        yield
+
+
+@pytest.mark.usefixtures("_every_group")
+@pytest.mark.parametrize("group", [*LIGHT_GROUPS, "repositories.overview"])
+async def test_heavy_groups_wait_for_every_light_group(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None], group: str
+) -> None:
+    """The held group leaves request slots free, so only the order holds the rest."""
+    session = _LightGroupSession(group)
+    patch_session(session)
+    entry = _entry(3)
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    for _ in range(500):
+        await asyncio.sleep(0)
+
+    assert {*LIGHT_GROUPS, "repositories.overview"} <= session.requested
+    assert not HEAVY_GROUPS & session.requested
+
+    session.gate.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert session.requested >= HEAVY_GROUPS
+
+
+@pytest.mark.usefixtures("_every_group")
+@pytest.mark.parametrize("group", [*LIGHT_GROUPS, "repositories.overview"])
+async def test_a_failing_light_group_does_not_stop_the_heavy_groups(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None], group: str
+) -> None:
+    patch_session(_LightGroupSession(group, reject=True))
+    entry = _entry(3)
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    data = entry.runtime_data
+    kind, name = group.split(".")
+    failed = data.profile if kind == "profile" else data.repositories
+    assert name in failed.errors
+    assert {"traffic", "downloads"} <= set(data.repositories.data)
+    assert set(data.actions.data) == {"runs"}
+
+
+@pytest.mark.usefixtures("_every_group")
+async def test_heavy_groups_load_without_the_profile_module(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    patch_session(_RoutingSession())
+    entry = _entry(3, modules=["repositories"])
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    assert set(entry.runtime_data.repositories.data) == {"overview"}
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    data = entry.runtime_data
     assert set(data.repositories.data) == {"overview", "traffic", "downloads"}
     assert set(data.actions.data) == {"runs"}
 

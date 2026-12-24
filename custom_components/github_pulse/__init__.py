@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Collection, Coroutine
 from functools import partial
 from typing import Any
 
@@ -162,13 +162,30 @@ def _start_background_loads(hass: HomeAssistant, entry: GitHubPulseConfigEntry) 
     retried on the next refresh.
     """
     data = entry.runtime_data
-    for coordinator in (data.profile, data.repositories, data.actions):
-        if coordinator is None or not coordinator.has_background_groups:
-            continue
+    coordinators = [
+        coordinator
+        for coordinator in (data.profile, data.repositories, data.actions)
+        if coordinator is not None and coordinator.has_background_groups
+    ]
+    if coordinators:
         entry.async_create_background_task(
             hass,
-            coordinator.async_load_background_groups(),
-            name=f"github_pulse {coordinator.kind} background load",
+            _async_load_background_groups(coordinators),
+            name="github_pulse background load",
+        )
+
+
+async def _async_load_background_groups(
+    coordinators: Collection[GitHubPulseCoordinator],
+) -> None:
+    """Load the light groups of every coordinator first, then the heavy ones.
+
+    All coordinators share the request slots of one client, so a light group
+    would otherwise queue behind the hundreds of requests of the heavy ones.
+    """
+    for heavy in (False, True):
+        await asyncio.gather(
+            *(c.async_load_background_groups(heavy=heavy) for c in coordinators)
         )
 
 
