@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any
 
 from homeassistant.components.diagnostics import async_redact_data
@@ -17,6 +18,7 @@ from .const import (
     CONF_REPOSITORY,
     CONF_STATE_TEMPLATE,
 )
+from .coordinator import GitHubPulseCoordinator
 from .models import GitHubPulseConfigEntry
 
 # The GitHub login appears in the title, the unique ID and the owner, and may
@@ -45,4 +47,25 @@ async def async_get_config_entry_diagnostics(
         "entry": async_redact_data(entry.as_dict(), TO_REDACT),
         "modules": sorted(data.modules),
         "rate_budget": data.client.budget.as_dict(),
+        "requests": data.client.stats.as_dict(),
+        "coordinators": {
+            coordinator.kind: _coordinator_figures(coordinator)
+            for coordinator in (
+                data.profile,
+                data.repositories,
+                data.actions,
+                *data.queries.values(),
+            )
+            if coordinator is not None
+        },
+    }
+
+
+def _coordinator_figures(coordinator: GitHubPulseCoordinator) -> dict[str, Any]:
+    """Return the duration and request count of each group's last fetch."""
+    return {
+        "groups": {
+            group: asdict(timing) for group, timing in coordinator.timings.items()
+        },
+        "errors": sorted(coordinator.errors),
     }
