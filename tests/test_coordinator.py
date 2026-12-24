@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from datetime import timedelta
 from typing import Any
 
@@ -384,3 +384,88 @@ async def test_unloading_the_entry_removes_its_repair_issues(
 
 def test_entry_state_import_is_used() -> None:
     assert ConfigEntryState.LOADED
+
+
+def _requests(
+    client: GitHubClient, count: int, *, error: GitHubError | None = None
+) -> Callable[[], Coroutine[Any, Any, int]]:
+    async def fetch() -> int:
+        for _ in range(count):
+            with client.stats.track():
+                pass
+        if error is not None:
+            raise error
+        return count
+
+    return fetch
+
+
+async def test_timings_record_duration_and_requests_per_group(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    entry = await _entry(hass, patch_session)
+    client: GitHubClient = entry.runtime_data.client
+    coordinator = _coordinator(
+        hass,
+        entry,
+        {"one": _requests(client, 1), "three": _requests(client, 3)},
+        {"one", "three"},
+    )
+
+    await coordinator.async_refresh()
+
+    assert coordinator.timings["one"].requests == 1
+    assert coordinator.timings["three"].requests == 3
+    assert coordinator.timings["three"].success is True
+    assert coordinator.timings["three"].duration >= 0
+
+
+async def test_failed_group_records_unsuccessful_timing(
+    hass: HomeAssistant, patch_session: Callable[[FakeSession], None]
+) -> None:
+    entry = await _entry(hass, patch_session)
+    client: GitHubClient = entry.runtime_data.client
+    coordinator = _coordinator(
+        hass,
+        entry,
+        {
+            "ok": _requests(client, 1),
+            "broken": _requests(client, 2, error=GitHubError("boom", status=422)),
+        },
+        {"ok", "broken"},
+    )
+
+    await coordinator.async_refresh()
+
+    assert coordinator.timings["broken"].success is False
+    assert coordinator.timings["broken"].requests == 2
+    assert coordinator.timings["ok"].success is True
+
+
+async def test_group_timing_is_logged_at_debug(
+    hass: HomeAssistant,
+    patch_session: Callable[[FakeSession], None],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    entry = await _entry(hass, patch_session)
+    client: GitHubClient = entry.runtime_data.client
+    coordinator = _coordinator(hass, entry, {"one": _requests(client, 2)}, {"one"})
+    caplog.set_level("DEBUG", logger="custom_components.github_pulse")
+
+    await coordinator.async_refresh()
+
+    assert "Group one of test took" in caplog.text
+    assert "2 requests" in caplog.text
+
+
+async def test_entry_setup_duration_is_logged_at_debug(
+    hass: HomeAssistant,
+    patch_session: Callable[[FakeSession], None],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("DEBUG", logger="custom_components.github_pulse")
+
+    entry = await _entry(hass, patch_session)
+
+    assert f"Setup of entry {entry.entry_id} took" in caplog.text
+    assert "requests (peak" in caplog.text

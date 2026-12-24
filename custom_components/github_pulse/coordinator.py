@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable, Collection, Mapping
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, override
 
@@ -20,6 +22,7 @@ from .api import (
     GitHubForbiddenError,
     GitHubRateLimitError,
     GitHubTransportError,
+    current_group,
 )
 from .const import DOMAIN, LOGGER
 from .models import GitHubPulseConfigEntry
@@ -34,6 +37,15 @@ OUTAGE_STREAK = 2
 HTTP_SERVER_ERROR = 500
 
 type GroupFetcher = Callable[[], Awaitable[Any]]
+
+
+@dataclass(frozen=True, slots=True)
+class GroupTiming:
+    """How long the last fetch of a group took and how many requests it sent."""
+
+    duration: float
+    requests: int
+    success: bool
 
 
 class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -62,8 +74,13 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         groups: Mapping[str, GroupFetcher],
         active_groups: Collection[str],
         rate_resource: str = "graphql",
+        kind: str | None = None,
     ) -> None:
-        """Create the coordinator for the given groups."""
+        """Create the coordinator for the given groups.
+
+        ``kind`` names the coordinator in request statistics and diagnostics;
+        unlike ``name`` it never contains text the user wrote.
+        """
         super().__init__(
             hass,
             LOGGER,
@@ -73,6 +90,8 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self.client = client
         self.errors: dict[str, str] = {}
+        self.kind = kind or name
+        self.timings: dict[str, GroupTiming] = {}
         self._groups = dict(groups)
         self._active = frozenset(active_groups) & self._groups.keys()
         self._base_interval = update_interval
@@ -106,12 +125,42 @@ class GitHubPulseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return {**(self.data or {}), **successes}
 
     async def _fetch(self, group: str) -> tuple[str, Any, GitHubError | None]:
-        """Run one group fetcher, returning its value or its error."""
+        """Run one group fetcher, returning its value or its error.
+
+        Its duration and request count are kept in :attr:`timings`.
+        """
+        key = self.stats_key(group)
+        current_group.set(key)
+        stats = self.client.stats
+        before = stats.per_group.get(key, 0)
+        started = time.monotonic()
         try:
-            return group, await self._groups[group](), None
+            value = await self._groups[group]()
         except GitHubError as err:
             LOGGER.debug("Group %s failed: %s", group, err)
+            self._record_timing(group, started, before, success=False)
             return group, None, err
+        self._record_timing(group, started, before, success=True)
+        return group, value, None
+
+    def stats_key(self, group: str) -> str:
+        """Return the key the requests of a group are counted under."""
+        return f"{self.kind}.{group}"
+
+    def _record_timing(
+        self, group: str, started: float, before: int, *, success: bool
+    ) -> None:
+        requests = self.client.stats.per_group.get(self.stats_key(group), 0) - before
+        timing = GroupTiming(time.monotonic() - started, requests, success)
+        self.timings[group] = timing
+        LOGGER.debug(
+            "Group %s of %s took %.2f s, %d requests (success: %s)",
+            group,
+            self.kind,
+            timing.duration,
+            timing.requests,
+            success,
+        )
 
     def _issue_id(self, group: str, kind: str) -> str:
         return f"{self.config_entry.entry_id}_{self.name}_{group}_{kind}"

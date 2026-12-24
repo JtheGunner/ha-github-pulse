@@ -99,6 +99,7 @@ class ProfileCoordinator(GitHubPulseCoordinator):
             update_interval=settings.profile_interval,
             groups=groups,
             active_groups=active_groups,
+            kind="profile",
         )
 
     async def _async_update_data(self) -> dict[str, Any]:

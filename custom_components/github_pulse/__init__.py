@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Coroutine
 from functools import partial
 from typing import Any
@@ -22,7 +23,14 @@ from .actions_coordinator import (
     actions_repositories,
 )
 from .api import GitHubClient
-from .const import CONF_MODULES, CONF_OWNER, DOMAIN, MODULE_PROFILE, MODULE_REPOSITORIES
+from .const import (
+    CONF_MODULES,
+    CONF_OWNER,
+    DOMAIN,
+    LOGGER,
+    MODULE_PROFILE,
+    MODULE_REPOSITORIES,
+)
 from .coordinator import GitHubPulseCoordinator
 from .events import EventDispatcher
 from .groups import GroupedEntity, active_groups
@@ -54,6 +62,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: GitHubPulseConfigEntry) -> bool:
     """Set up GitHub Pulse from a config entry."""
+    started = time.monotonic()
     settings = await Settings.async_from_options(hass, entry.options)
     entry.runtime_data = GitHubPulseData(
         client=GitHubClient(
@@ -105,6 +114,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: GitHubPulseConfigEntry) 
     await _async_setup_events(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload_on_change(entry)))
+    stats = entry.runtime_data.client.stats
+    LOGGER.debug(
+        "Setup of entry %s took %.2f s, %d requests (peak %d at once)",
+        entry.entry_id,
+        time.monotonic() - started,
+        stats.total,
+        stats.peak_in_flight,
+    )
     return True
 
 
