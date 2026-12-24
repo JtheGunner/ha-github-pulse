@@ -7,6 +7,7 @@ These tests pin today's request count and concurrency, so the performance work
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -355,3 +356,22 @@ async def test_a_github_outage_still_retries_setup(
     assert not await hass.config_entries.async_setup(entry.entry_id)
 
     assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_setup_logs_the_duration_of_each_step(
+    hass: HomeAssistant,
+    patch_session: Callable[[FakeSession], None],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    patch_session(_RoutingSession())
+    entry = _entry(3)
+    entry.add_to_hass(hass)
+
+    with caplog.at_level(logging.DEBUG, logger="custom_components.github_pulse"):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    line = next(r.getMessage() for r in caplog.records if "Setup of entry" in r.message)
+    assert re.search(
+        r"first refreshes \d+\.\d\d s, events \d+\.\d\d s, platforms \d+\.\d\d s", line
+    )

@@ -103,16 +103,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: GitHubPulseConfigEntry) 
     _release_account_device(hass, entry)
     for subentry_id, subentry in query_subentries(entry):
         data.queries[subentry_id] = QueryCoordinator(hass, entry, subentry)
+    refreshes_started = time.monotonic()
     await _async_first_refreshes(data)
+    events_started = time.monotonic()
     await _async_setup_events(hass, entry)
+    platforms_started = time.monotonic()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    finished = time.monotonic()
     _start_background_loads(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_reload_on_change(entry)))
     stats = entry.runtime_data.client.stats
     LOGGER.debug(
-        "Setup of entry %s took %.2f s, %d requests (peak %d at once)",
+        "Setup of entry %s took %.2f s (first refreshes %.2f s, events %.2f s, "
+        "platforms %.2f s), %d requests (peak %d at once)",
         entry.entry_id,
-        time.monotonic() - started,
+        finished - started,
+        events_started - refreshes_started,
+        platforms_started - events_started,
+        finished - platforms_started,
         stats.total,
         stats.peak_in_flight,
     )
