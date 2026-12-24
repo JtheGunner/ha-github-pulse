@@ -74,6 +74,7 @@ class RepositoryCoordinator(GitHubPulseCoordinator):
             update_interval=settings.repository_interval,
             groups=groups,
             active_groups=active_groups,
+            kind="repositories",
         )
 
     async def _fetch_overview(self) -> dict[str, RepositorySnapshot | None]:

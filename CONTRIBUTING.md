@@ -10,6 +10,7 @@ Open an issue on [GitHub](https://github.com/JtheGunner/ha-github-pulse/issues) 
 - which modules are enabled and the kind of token you use (classic or fine-grained)
 - the relevant log lines (Settings → System → Logs), with tokens removed
 - the diagnostics download of the integration, which redacts the token
+- for slow loading: the diagnostics list the duration and request count of every data group, and debug logging (`custom_components.github_pulse`) prints them per refresh
 
 ## 🛠️ Development setup
 

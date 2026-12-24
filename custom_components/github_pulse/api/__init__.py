@@ -11,6 +11,7 @@ from .errors import (
     GitHubTransportError,
 )
 from .rate_budget import RateBudget, ResourceBudget
+from .request_stats import RequestStats, current_group
 
 __all__ = [
     "GitHubAuthError",
@@ -23,6 +24,8 @@ __all__ = [
     "GitHubTransportError",
     "GraphQLResult",
     "RateBudget",
+    "RequestStats",
     "ResourceBudget",
     "RestResponse",
+    "current_group",
 ]

@@ -13,6 +13,7 @@ from custom_components.github_pulse.api import (
     GitHubForbiddenError,
     GitHubNotFoundError,
     GitHubTransportError,
+    RequestStats,
 )
 from custom_components.github_pulse.api.client import RestResponse
 from custom_components.github_pulse.const import (
@@ -73,6 +74,7 @@ def _client(
     client.rest_get.side_effect = rest_get
     client.budget = MagicMock()
     client.budget.is_low.return_value = False
+    client.stats = RequestStats()
     return client, asked
 
 

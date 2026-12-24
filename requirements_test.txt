@@ -2,3 +2,6 @@ pytest-homeassistant-custom-component
 ruff
 mypy
 graphql-core==3.2.6
+# Home Assistant pins this, but pip ignores its constraints; 10.x drops the
+# recover_adapter function that the test plugin patches.
+habluetooth==7.1.2

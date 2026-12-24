@@ -54,6 +54,7 @@ class QueryCoordinator(GitHubPulseCoordinator):
             update_interval=timedelta(minutes=subentry.data[CONF_QUERY_INTERVAL]),
             groups={GROUP_QUERY: self._run},
             active_groups=(GROUP_QUERY,),
+            kind=f"query_{subentry.subentry_id}",
         )
 
     async def _run(self) -> QueryOutcome:
